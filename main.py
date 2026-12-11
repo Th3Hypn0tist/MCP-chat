@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 from http_errors import describe_http_error
 from PySide6.QtCore import QThread, Signal, Qt, QTime
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit, QTimeEdit)
+    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit, QTimeEdit, QCheckBox)
 
 from mcp_panel import MCPPanel
 from reference_panel import ReferencePanel
@@ -98,7 +98,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.4")
+        self.setWindowTitle("MCP-chat | 0.7.5")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -136,6 +136,8 @@ class Window(QWidget):
         self.input = PromptInput()
         self.input.setPlaceholderText("Message... (Up/Down: prompt history)")
         self.send = QPushButton("Send")
+        self.refine = QCheckBox("Refine loop")
+        self.refine.setToolTip("Continuously compare the Blender viewport with references and refine until Stop")
         self.stop_button = QPushButton("Stop")
         self.stop_button.hide()
         self.clear = QPushButton("New chat")
@@ -177,6 +179,7 @@ class Window(QWidget):
         layout.addWidget(split, 1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.input)
+        bottom.addWidget(self.refine)
         bottom.addWidget(self.send)
         bottom.addWidget(self.stop_button)
         layout.addLayout(bottom)
@@ -211,7 +214,7 @@ class Window(QWidget):
         self.chat_busy = state
         if not state:
             self.stop_button.hide()
-        for widget in (self.url, self.connect_button, self.model, self.clear, self.context, self.role, self.timeout):
+        for widget in (self.url, self.connect_button, self.model, self.clear, self.context, self.role, self.timeout, self.refine):
             widget.setEnabled(not state)
         self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
@@ -286,6 +289,10 @@ class Window(QWidget):
                 return
         refs = self.references.snapshot()
         vision = self.model_vision(self.model.currentText()) if (tools or refs) else False
+        refine = self.refine.isChecked()
+        if refine and (not refs or not vision or not {"look", "execute_blender_code"} <= {t["name"] for t in tools}):
+            self.error("Refine loop requires reference images, a vision model, and enabled look and execute_blender_code tools.")
+            return
         self.busy(True)
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
@@ -298,7 +305,7 @@ class Window(QWidget):
         if tools or (refs and vision):
             self.worker = ToolWorker(self.connected_url, self.preferred,
                                      messages, tools,
-                                     self.mcp_panel.worker, self.context.value(), refs, vision, self.timeout_seconds())
+                                     self.mcp_panel.worker, self.context.value(), refs, vision, self.timeout_seconds(), refine=refine)
             self.stop_button.setEnabled(True)
             self.stop_button.show()
             self.mcp_panel.log_json("MODEL TURN", {
@@ -306,7 +313,8 @@ class Window(QWidget):
                 "messages": self.worker.messages,
                 "tools": [t["function"]["name"] for t in self.worker.tools],
                 "vision": vision, "num_ctx": self.context.value(),
-                "timeout_seconds": self.timeout_seconds()})
+                "timeout_seconds": self.timeout_seconds(), "refine": refine})
+            self.worker.refine_round.connect(self.on_refine_round)
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.local_response.connect(self.mcp_panel.on_local_response)
             self.worker.result.connect(self.complete_tool_turn)
@@ -319,6 +327,12 @@ class Window(QWidget):
         self.worker.failed.connect(self.error)
         self.worker.finished.connect(lambda: self.busy(False))
         self.worker.start()
+
+    def on_refine_round(self, number):
+        if self.stop_button.isEnabled():
+            self.status.setText(f"Refining | Round {number}")
+        self.append_chunk(f"\n[Refinement round {number}]\n")
+        self.mcp_panel.append_activity(f"Refinement round {number}")
 
     def stop_tool_turn(self):
         if isinstance(self.worker, ToolWorker) and self.worker.isRunning():

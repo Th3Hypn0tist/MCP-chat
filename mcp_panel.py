@@ -12,7 +12,7 @@ from mcp.client.stdio import stdio_client
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QComboBox, QPlainTextEdit, QMessageBox, QSplitter, QListWidget, QListWidgetItem, QDialog,
+    QComboBox, QPlainTextEdit, QSplitter, QListWidget, QListWidgetItem, QDialog,
 )
 
 LOG = Path(__file__).with_name("mcp-server.log")
@@ -131,7 +131,12 @@ class MCPPanel(QWidget):
         layout.addWidget(self.connect_button)
         self.disconnect_button = QPushButton("Disconnect")
         self.disconnect_button.hide()
-        layout.addStretch(1)
+        layout.addWidget(QLabel('Activity'))
+        self.activity = QPlainTextEdit()
+        self.activity.setReadOnly(True)
+        self.activity.document().setMaximumBlockCount(300)
+        self.activity.setPlaceholderText('Tool calls appear here automatically.')
+        layout.addWidget(self.activity, 1)
 
         self.enabled_tools = QListWidget()
         self.enabled_tools.setToolTip("Optional technical restrictions for the selected target.")
@@ -204,6 +209,7 @@ class MCPPanel(QWidget):
             return
         profile = self.profiles[index - 1]
         self.target_name = profile["name"]
+        self.activity.clear()
         self.command.setText(profile["command"])
         self.args.setText(json.dumps(profile["args"]))
         self.connect_mcp()
@@ -215,6 +221,12 @@ class MCPPanel(QWidget):
         count = sum(self.enabled_tools.item(i).checkState() == Qt.CheckState.Checked
                     for i in range(self.enabled_tools.count()))
         self.selection_status.setText(f"{count} tools enabled for model")
+
+    def note_request(self, request, label="REQUEST"):
+        name = request["name"]
+        self.activity.appendPlainText("Running: " + name)
+        self.status.setText("Executing " + name)
+        self.log_json(label, request)
 
     def log_json(self, label, value):
         self.log.appendPlainText(label + "\n" + json.dumps(value, indent=2, ensure_ascii=False))
@@ -304,31 +316,26 @@ class MCPPanel(QWidget):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        answer = QMessageBox.question(
-            self, "Approve MCP call",
-            f"Execute {name}?\n\n{json.dumps(args, indent=2, ensure_ascii=False)}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
         if not self.worker or not self.worker.submit((name, args)):
             self.status.setText("MCP session is unavailable")
             return
         self.calling = True
         self.set_state("busy")
         self.status.setText("Executing " + name)
-        self.log_json("REQUEST", {"name": name, "arguments": args})
+        self.note_request({"name": name, "arguments": args})
 
     def on_response(self, result):
         self.calling = False
         self.log_json("RESPONSE", result)
+        outcome = "Error" if result["result"].get("isError") else "Done"
+        self.activity.appendPlainText(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
         self.status.setText("Tool error" if result["result"].get("isError") else "Tool completed")
         self.set_state("ready")
 
     def on_error(self, message):
         self.log.appendPlainText("ERROR: " + message)
         self.status.setText("MCP error — see log")
+        self.activity.appendPlainText("MCP connection error")
 
     def on_finished(self):
         self.calling = False
@@ -347,7 +354,7 @@ class MCPPanel(QWidget):
         else:
             self.status.setText("MCP disconnected")
         worker, self.worker = self.worker, None
-        if worker:
+        if worker and not self.chat_locked:
             worker.deleteLater()
         if self.switch_pending:
             self.switch_pending = False

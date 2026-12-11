@@ -109,6 +109,7 @@ class ToolWorker(QThread):
         self.refine = refine
         self.reference_ids = list(self.references) if refine else []
         self.round_number = 0
+        self.consecutive_tool_errors = 0
         local = REFERENCE_TOOLS if self.references and self.vision else []
         self.local_tools = {t["name"] for t in local}
         tools = [t for t in tools if t["name"] not in self.local_tools] + local
@@ -140,6 +141,7 @@ class ToolWorker(QThread):
                 "top and close-up details as appropriate; do not judge 3D geometry from only one angle. "
                 "Adjust VIEW_3D region_3d, not the objects or scene camera, to change inspection angles. "
                 "Match the reference viewing angle when useful. Verify edits using fresh look images. "
+                "If a tool returns an error, inspect the error and correct the arguments or choose a different tool. Do not repeat the same failing call unchanged. "
                 "Finish each round with a brief factual report. Do not invent changes if nothing "
                 "needs improvement. The client will start the next round until the user presses Stop."
             )
@@ -262,7 +264,7 @@ class ToolWorker(QThread):
             return False
         images = self.mcp_images(result)
         if result.get("isError") or not images:
-            raise RuntimeError("Refine loop stopped: look did not return a usable viewport image")
+            raise RuntimeError("Refine loop stopped: look did not return a usable viewport image: " + tool_content(result))
         # Each completed round is a fresh context. Keep only the original task,
         # role, latest viewport and references explicitly checked by the user.
         self.messages = [dict(message) for message in self.base_messages]
@@ -338,8 +340,18 @@ class ToolWorker(QThread):
                             raise
                         self.add_tool_result(name, tool_content(result), self.mcp_images(result))
                         if self.refine and result.get("isError"):
-                            stopped = True
-                            self.chunk.emit("\n[Refine loop stopped: MCP tool error.]\n")
+                            detail = tool_content(result)
+                            self.chunk.emit(f"\n[Tool error: {name} — {detail}]\n")
+                            self.consecutive_tool_errors += 1
+                            if result.get("client_failure"):
+                                stopped = True
+                                self.failed.emit("Refine loop stopped: MCP client failure; execution status may be unknown")
+                            elif self.consecutive_tool_errors >= 5:
+                                stopped = True
+                                self.failed.emit("Refine loop stopped: five consecutive MCP tool errors")
+                            # Ordinary returned errors remain in context for the model to correct.
+                        elif self.refine:
+                            self.consecutive_tool_errors = 0
                     except Exception as exc:
                         self.add_tool_result(name, json.dumps({"isError": True, "error": str(exc)}))
                         self.chunk.emit("\n[Tool: " + name + " — " + str(exc) + "]\n")

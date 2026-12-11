@@ -97,7 +97,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.6.1")
+        self.setWindowTitle("MCP-chat | 0.7.0")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -111,6 +111,11 @@ class Window(QWidget):
         self.url = QLineEdit(config.get("url", "http://192.168.0.18:11434"))
         self.connect_button = QPushButton("Connect")
         self.model = QComboBox()
+        self.roles = json.loads(Path(__file__).with_name('roles.json').read_text(encoding='utf-8'))
+        self.role = QComboBox()
+        for entry in self.roles:
+            self.role.addItem(entry['name'], entry['id'])
+        self.role.setCurrentIndex(max(0, self.role.findData(config.get('role', 'blender-python'))))
         self.context = QSpinBox()
         self.context.setRange(2048, 262144)
         self.context.setSingleStep(2048)
@@ -139,6 +144,10 @@ class Window(QWidget):
         model_row.addWidget(QLabel("Context"))
         model_row.addWidget(self.context)
         layout.addLayout(model_row)
+        role_row = QHBoxLayout()
+        role_row.addWidget(QLabel('Role'))
+        role_row.addWidget(self.role, 1)
+        layout.addLayout(role_row)
         layout.addWidget(self.status)
         self.mcp_panel = MCPPanel()
         self.mcp_panel.availability_changed.connect(self.refresh_send)
@@ -183,7 +192,7 @@ class Window(QWidget):
         self.chat_busy = state
         if not state:
             self.stop_button.hide()
-        for widget in (self.url, self.connect_button, self.model, self.clear, self.context):
+        for widget in (self.url, self.connect_button, self.model, self.clear, self.context, self.role):
             widget.setEnabled(not state)
         self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
@@ -242,6 +251,8 @@ class Window(QWidget):
         self.append_chunk(message + "\n\n")
         self.append_label("A: ")
         self.pending = {"role": "user", "content": message}
+        role = self.roles[self.role.currentIndex()]
+        messages = [{"role": "system", "content": role["system_prompt"]}, self.pending]
         tools = self.mcp_panel.selected_tools()
         refs = self.references.snapshot()
         vision = self.model_vision(self.model.currentText()) if (tools or refs) else False
@@ -249,14 +260,14 @@ class Window(QWidget):
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
         try:
-            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value()}, indent=2), encoding="utf-8")
+            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value(), "role": self.role.currentData()}, indent=2), encoding="utf-8")
         except OSError as exc:
             self.status.setText("Config error: " + str(exc))
         if refs and not vision:
             self.append_chunk("[Reference images unavailable: model vision capability not reported.]\n")
         if tools or (refs and vision):
             self.worker = ToolWorker(self.connected_url, self.preferred,
-                                     [self.pending], tools,
+                                     messages, tools,
                                      self.mcp_panel.worker, self.context.value(), refs, vision)
             self.stop_button.setEnabled(True)
             self.stop_button.show()
@@ -265,7 +276,7 @@ class Window(QWidget):
             self.worker.result.connect(self.complete_tool_turn)
         else:
             self.worker = Worker(self.connected_url, {"model": self.preferred,
-                "messages": [self.pending], "stream": True,
+                "messages": messages, "stream": True,
                 "options": {"num_ctx": self.context.value()}})
             self.worker.result.connect(self.complete)
         self.worker.chunk.connect(self.append_chunk)

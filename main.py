@@ -6,11 +6,12 @@ from urllib.error import HTTPError
 from http_errors import describe_http_error
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox)
+    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit)
 
 from mcp_panel import MCPPanel
 from tool_chat import ToolWorker
 from PySide6.QtWidgets import QSplitter
+from PySide6.QtGui import QTextCursor, QTextCharFormat, QFont
 
 CONFIG = Path(__file__).with_name("config.json")
 
@@ -58,7 +59,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.4")
+        self.setWindowTitle("MCP-chat | 0.4.5")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -78,7 +79,8 @@ class Window(QWidget):
         self.context.setValue(int(config.get("num_ctx", 16384)))
         self.context.setToolTip("Ollama context length in tokens; larger values require more memory.")
         self.status = QLabel("Disconnected")
-        self.chat = QPlainTextEdit()
+        self.chat = QTextEdit()
+        self.chat.setAcceptRichText(False)
         self.chat.setReadOnly(True)
         self.input = QLineEdit()
         self.input.setPlaceholderText("Message...")
@@ -120,7 +122,7 @@ class Window(QWidget):
         self.input.returnPressed.connect(self.send_message)
         self.clear.clicked.connect(self.reset_chat)
         self.url.textChanged.connect(self.invalidate)
-        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QComboBox,QListWidget {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
+        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QListWidget {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
 
     def invalidate(self):
         self.connected_url = None
@@ -166,7 +168,7 @@ class Window(QWidget):
 
     def error(self, message):
         self.status.setText("Error: " + message)
-        self.chat.appendPlainText("\n[Error] " + message)
+        self.append_chunk("\n[Error] " + message)
 
     def send_message(self):
         if not self.send.isEnabled():
@@ -175,7 +177,10 @@ class Window(QWidget):
         if not message:
             return
         self.input.clear()
-        self.chat.appendPlainText("\nYou: " + message + "\n\nAssistant: ")
+        self.append_chunk("\n")
+        self.append_label("Q: ")
+        self.append_chunk(message + "\n\n")
+        self.append_label("A: ")
         self.pending = {"role": "user", "content": message}
         tools = self.mcp_panel.selected_tools()
         self.busy(True)
@@ -217,10 +222,19 @@ class Window(QWidget):
         if not self.status.text().startswith("Error:"):
             self.status.setText("Connected")
 
+    def append_label(self, text):
+        self.insert_chat_text(text, bold=True)
+
     def append_chunk(self, text):
-        from PySide6.QtGui import QTextCursor
-        self.chat.moveCursor(QTextCursor.MoveOperation.End)
-        self.chat.insertPlainText(text)
+        self.insert_chat_text(text, bold=False)
+
+    def insert_chat_text(self, text, bold=False):
+        cursor = self.chat.textCursor()
+        cursor.movePosition(QTextCursor.MoveOperation.End)
+        fmt = QTextCharFormat()
+        fmt.setFontWeight(QFont.Weight.Bold if bold else QFont.Weight.Normal)
+        cursor.insertText(text, fmt)
+        self.chat.setTextCursor(cursor)
         self.chat.ensureCursorVisible()
 
     def complete(self, text):

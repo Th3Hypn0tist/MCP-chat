@@ -49,11 +49,12 @@ class ToolWorker(QThread):
     local_response = Signal(object)
 
     def __init__(self, url, model, history, tools, mcp_worker, num_ctx=16384,
-                 references=None, vision=False):
+                 references=None, vision=False, timeout_seconds=1800):
         super().__init__()
         self.url = url
         self.model = model
         self.num_ctx = num_ctx
+        self.timeout_seconds = timeout_seconds
         self.messages = list(history)
         self.references = references or {}
         self.vision = vision
@@ -85,7 +86,7 @@ class ToolWorker(QThread):
         request = Request(self.url + "/api/chat", data=json.dumps(payload).encode(),
                           headers={"Content-Type": "application/json"})
         try:
-            with urlopen(request, timeout=300) as response:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
                 data = json.load(response)
         except HTTPError as exc:
             raise RuntimeError(describe_http_error(exc)) from exc
@@ -179,11 +180,11 @@ class ToolWorker(QThread):
                             self.reference_call(name, args)
                             continue
                         future = Future()
-                        if not self.mcp_worker or not self.mcp_worker.submit((name, args, future)):
+                        if not self.mcp_worker or not self.mcp_worker.submit((name, args, future, self.timeout_seconds)):
                             stopped = True
                             raise RuntimeError("MCP session unavailable")
                         try:
-                            reply = future.result(timeout=110)
+                            reply = future.result(timeout=self.timeout_seconds + 20)
                         except Exception:
                             stopped = True
                             raise RuntimeError("MCP response unavailable; execution status unknown")

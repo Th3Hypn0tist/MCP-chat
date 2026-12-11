@@ -1,0 +1,176 @@
+import json
+import sys
+from pathlib import Path
+from urllib.request import Request, urlopen
+from PySide6.QtCore import QThread, Signal
+from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
+    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel)
+
+CONFIG = Path(__file__).with_name("config.json")
+
+class Worker(QThread):
+    chunk = Signal(str)
+    result = Signal(object)
+    failed = Signal(str)
+
+    def __init__(self, url, payload=None):
+        super().__init__()
+        self.url = url
+        self.payload = payload
+
+    def run(self):
+        try:
+            if self.payload is None:
+                with urlopen(self.url + "/api/tags", timeout=15) as response:
+                    self.result.emit(json.load(response))
+                return
+            request = Request(self.url + "/api/chat",
+                data=json.dumps(self.payload).encode(),
+                headers={"Content-Type": "application/json"})
+            parts = []
+            done = False
+            with urlopen(request, timeout=300) as response:
+                for line in response:
+                    item = json.loads(line)
+                    if item.get("error"):
+                        raise RuntimeError(item["error"])
+                    text = item.get("message", {}).get("content", "")
+                    if text:
+                        parts.append(text)
+                        self.chunk.emit(text)
+                    if item.get("done"):
+                        done = True
+                        break
+            if not done:
+                raise RuntimeError("Incomplete Ollama response")
+            self.result.emit("".join(parts))
+        except Exception as exc:
+            self.failed.emit(str(exc))
+
+class Window(QWidget):
+    def __init__(self):
+        super().__init__()
+        self.setWindowTitle("MPC-chat | Ollama")
+        self.resize(1000, 700)
+        self.history = []
+        self.worker = None
+        self.connected_url = None
+        try:
+            config = json.loads(CONFIG.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            config = {}
+        self.preferred = config.get("model", "qwen3:8b")
+        self.url = QLineEdit(config.get("url", "http://192.168.0.18:11434"))
+        self.connect_button = QPushButton("Connect")
+        self.model = QComboBox()
+        self.status = QLabel("Disconnected")
+        self.chat = QPlainTextEdit()
+        self.chat.setReadOnly(True)
+        self.input = QLineEdit()
+        self.input.setPlaceholderText("Message...")
+        self.send = QPushButton("Send")
+        self.clear = QPushButton("New chat")
+        self.send.setEnabled(False)
+        layout = QVBoxLayout(self)
+        top = QHBoxLayout()
+        for widget in (self.url, self.connect_button, self.model, self.clear):
+            top.addWidget(widget)
+        layout.addLayout(top)
+        layout.addWidget(self.status)
+        layout.addWidget(self.chat)
+        bottom = QHBoxLayout()
+        bottom.addWidget(self.input)
+        bottom.addWidget(self.send)
+        layout.addLayout(bottom)
+        self.connect_button.clicked.connect(self.connect_server)
+        self.send.clicked.connect(self.send_message)
+        self.input.returnPressed.connect(self.send_message)
+        self.clear.clicked.connect(self.reset_chat)
+        self.model.currentTextChanged.connect(self.reset_chat)
+        self.url.textChanged.connect(self.invalidate)
+        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QComboBox {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
+
+    def invalidate(self):
+        self.connected_url = None
+        self.send.setEnabled(False)
+        self.status.setText("Disconnected")
+
+    def reset_chat(self, *_):
+        self.history.clear()
+        self.chat.clear()
+
+    def busy(self, state):
+        for widget in (self.url, self.connect_button, self.model, self.clear):
+            widget.setEnabled(not state)
+        self.send.setEnabled(not state and bool(self.connected_url) and bool(self.model.currentText()))
+
+    def connect_server(self):
+        self.invalidate()
+        self.busy(True)
+        self.status.setText("Connecting...")
+        self.worker = Worker(self.url.text().strip().rstrip("/"))
+        self.worker.result.connect(self.connected)
+        self.worker.failed.connect(self.error)
+        self.worker.finished.connect(lambda: self.busy(False))
+        self.worker.start()
+
+    def connected(self, data):
+        self.model.clear()
+        self.model.addItems([m["name"] for m in data.get("models", [])])
+        index = self.model.findText(self.preferred)
+        if index >= 0:
+            self.model.setCurrentIndex(index)
+        self.connected_url = self.url.text().strip().rstrip("/")
+        self.reset_chat()
+        self.status.setText(f"Connected | {self.model.count()} models")
+
+    def error(self, message):
+        self.status.setText("Error: " + message)
+        self.chat.appendPlainText("\n[Error] " + message)
+
+    def send_message(self):
+        if not self.send.isEnabled():
+            return
+        message = self.input.text().strip()
+        if not message:
+            return
+        self.input.clear()
+        self.chat.appendPlainText("\nYou: " + message + "\n\nAssistant: ")
+        self.pending = {"role": "user", "content": message}
+        self.busy(True)
+        self.status.setText("Generating...")
+        self.preferred = self.model.currentText()
+        try:
+            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred}, indent=2), encoding="utf-8")
+        except OSError as exc:
+            self.status.setText("Config error: " + str(exc))
+        self.worker = Worker(self.connected_url, {"model": self.preferred,
+            "messages": self.history + [self.pending], "stream": True})
+        self.worker.chunk.connect(self.append_chunk)
+        self.worker.result.connect(self.complete)
+        self.worker.failed.connect(self.error)
+        self.worker.finished.connect(lambda: self.busy(False))
+        self.worker.start()
+
+    def append_chunk(self, text):
+        from PySide6.QtGui import QTextCursor
+        self.chat.moveCursor(QTextCursor.MoveOperation.End)
+        self.chat.insertPlainText(text)
+        self.chat.ensureCursorVisible()
+
+    def complete(self, text):
+        self.history.extend([self.pending, {"role": "assistant", "content": text}])
+        self.status.setText("Connected")
+
+    def closeEvent(self, event):
+        if self.worker and self.worker.isRunning():
+            self.status.setText("Request running; close after it completes.")
+            event.ignore()
+        else:
+            event.accept()
+
+if __name__ == "__main__":
+    app = QApplication(sys.argv)
+    window = Window()
+    window.show()
+    sys.exit(app.exec())

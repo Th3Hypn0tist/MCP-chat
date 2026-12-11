@@ -98,7 +98,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.5")
+        self.setWindowTitle("MCP-chat | 0.7.6")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False

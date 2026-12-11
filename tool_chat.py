@@ -87,7 +87,12 @@ class ToolWorker(QThread):
                 "tools before editing. Compare the current scene with the references, choose a "
                 "specific improvement, inspect object names as necessary and apply the improvement "
                 "using native bpy. Preserve existing correct work. Prefer small targeted changes "
-                "rather than rebuilding the whole scene. Verify the edits with look when useful. "
+                "rather than rebuilding the whole scene. You may orbit, pan, zoom and switch between "
+                "perspective and orthographic viewport views using execute_blender_code, then call "
+                "look separately after the viewport change. Inspect different sides, front, rear, "
+                "top and close-up details as appropriate; do not judge 3D geometry from only one angle. "
+                "Adjust VIEW_3D region_3d, not the objects or scene camera, to change inspection angles. "
+                "Match the reference viewing angle when useful. Verify edits using fresh look images. "
                 "Finish each round with a brief factual report. Do not invent changes if nothing "
                 "needs improvement. The client will start the next round until the user presses Stop."
             )

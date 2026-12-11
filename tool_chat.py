@@ -33,7 +33,6 @@ class ToolWorker(QThread):
     chunk = Signal(str)
     result = Signal(object)
     failed = Signal(str)
-    approval = Signal(object)
     request_log = Signal(object)
 
     def __init__(self, url, model, history, tools, mcp_worker, num_ctx=16384):
@@ -95,11 +94,6 @@ class ToolWorker(QThread):
                             raise ValueError("Not executed: turn stopped")
                         if name not in self.allowed or not isinstance(args, dict):
                             raise ValueError("Tool not enabled or invalid arguments")
-                        approval = Future()
-                        self.approval.emit({"name": name, "arguments": args, "future": approval})
-                        if not approval.result():
-                            stopped = True
-                            raise ValueError("User declined the tool call")
                         if self.stop_requested.is_set():
                             stopped = True
                             raise ValueError("Not executed: turn stopped")

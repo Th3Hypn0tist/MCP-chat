@@ -6,7 +6,7 @@ from PySide6.QtCore import Qt, QSize, QByteArray, QBuffer, QIODevice
 from PySide6.QtGui import QImage, QPixmap, QIcon
 from PySide6.QtWidgets import (QWidget, QVBoxLayout, QHBoxLayout, QLabel,
     QPushButton, QListWidget, QListWidgetItem, QFileDialog, QApplication,
-    QDialog, QScrollArea)
+    QDialog, QScrollArea, QLineEdit)
 
 MAX_EDGE = 1536
 
@@ -47,6 +47,18 @@ class ReferencePanel(QWidget):
         for button in (self.add, self.paste, self.remove):
             row.addWidget(button)
         layout.addLayout(row)
+        alias_row = QHBoxLayout()
+        self.alias = QLineEdit()
+        self.alias.setPlaceholderText("Alias")
+        self.alias.setEnabled(False)
+        self.save_alias = QPushButton("Set")
+        self.save_alias.setEnabled(False)
+        alias_row.addWidget(self.alias, 1)
+        alias_row.addWidget(self.save_alias)
+        layout.addLayout(alias_row)
+        self.list.currentItemChanged.connect(self.select_alias)
+        self.save_alias.clicked.connect(self.apply_alias)
+        self.alias.returnPressed.connect(self.apply_alias)
         self.status = QLabel("Drop images here")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
@@ -79,7 +91,7 @@ class ReferencePanel(QWidget):
             return
         self.sequence += 1
         ref = f"IMG{self.sequence}"
-        self.entries[ref] = {"id": ref, "name": name, "data": encoded,
+        self.entries[ref] = {"id": ref, "name": name, "alias": "", "data": encoded,
                              "width": image.width(), "height": image.height()}
         thumbnail = QPixmap.fromImage(image).scaled(
             72, 72, Qt.AspectRatioMode.KeepAspectRatio,
@@ -87,7 +99,31 @@ class ReferencePanel(QWidget):
         item = QListWidgetItem(QIcon(thumbnail), f"{ref} | {name}")
         item.setData(Qt.ItemDataRole.UserRole, ref)
         self.list.addItem(item)
+        self.list.setCurrentItem(item)
         self.status.setText(f"{len(self.entries)} reference image(s)")
+
+    def select_alias(self, current, previous=None):
+        entry = self.entries.get(current.data(Qt.ItemDataRole.UserRole)) if current else None
+        self.alias.setText(entry["alias"] if entry else "")
+        self.alias.setEnabled(entry is not None)
+        self.save_alias.setEnabled(entry is not None)
+
+    def apply_alias(self):
+        item = self.list.currentItem()
+        if item is None:
+            return
+        ref = item.data(Qt.ItemDataRole.UserRole)
+        entry = self.entries[ref]
+        alias = self.alias.text().strip()
+        key = alias.casefold()
+        if alias and (key.startswith("img") and key[3:].isdigit() or
+                      any(key in (other["name"].casefold(), other["alias"].casefold())
+                          for other in self.entries.values() if other["id"] != ref)):
+            self.status.setText("Alias conflicts with another image name, alias or IMG ID")
+            return
+        entry["alias"] = alias
+        item.setText(f'{ref} | {entry["name"]}' + (f'\nAlias: {alias}' if alias else ""))
+        self.status.setText("Alias saved" if alias else "Alias cleared")
 
     def remove_selected(self):
         for item in self.list.selectedItems():

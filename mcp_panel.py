@@ -9,7 +9,8 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtCore import QThread, Signal, Qt, QTimer
+from PySide6.QtGui import QTextCursor
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
     QComboBox, QPlainTextEdit, QSplitter, QListWidget, QListWidgetItem, QDialog,
@@ -226,12 +227,28 @@ class MCPPanel(QWidget):
 
     def note_request(self, request, label="REQUEST"):
         name = request["name"]
-        self.activity.appendPlainText("Running: " + name)
+        self.append_activity("Running: " + name)
         self.status.setText("Executing " + name)
         self.log_json(label, request)
 
+    @staticmethod
+    def append_follow(widget, text):
+        widget.appendPlainText(text)
+        widget.moveCursor(QTextCursor.MoveOperation.End)
+        widget.ensureCursorVisible()
+        bar = widget.verticalScrollBar()
+        bar.setValue(bar.maximum())
+        # Qt can update the scroll range after text layout finishes.
+        QTimer.singleShot(0, lambda: bar.setValue(bar.maximum()))
+
+    def append_activity(self, text):
+        self.append_follow(self.activity, text)
+
+    def append_log(self, text):
+        self.append_follow(self.log, text)
+
     def log_json(self, label, value):
-        self.log.appendPlainText(label + "\n" + json.dumps(value, indent=2, ensure_ascii=False))
+        self.append_log(label + "\n" + json.dumps(value, indent=2, ensure_ascii=False))
 
     def set_state(self, state):
         self.state = state
@@ -329,7 +346,7 @@ class MCPPanel(QWidget):
     def on_local_response(self, result):
         self.log_json("LOCAL RESPONSE", result)
         outcome = "Error" if result["result"].get("isError") else "Done"
-        self.activity.appendPlainText(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
+        self.append_activity(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
         self.status.setText("Tool error" if result["result"].get("isError") else
                             (f"{self.target_name} connected" if self.target_name else "No target selected"))
 
@@ -337,14 +354,14 @@ class MCPPanel(QWidget):
         self.calling = False
         self.log_json("RESPONSE", result)
         outcome = "Error" if result["result"].get("isError") else "Done"
-        self.activity.appendPlainText(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
+        self.append_activity(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
         self.status.setText("Tool error" if result["result"].get("isError") else "Tool completed")
         self.set_state("ready")
 
     def on_error(self, message):
-        self.log.appendPlainText("ERROR: " + message)
+        self.append_log("ERROR: " + message)
         self.status.setText("MCP error — see log")
-        self.activity.appendPlainText("MCP connection error")
+        self.append_activity("MCP connection error")
 
     def on_finished(self):
         self.calling = False
@@ -354,10 +371,10 @@ class MCPPanel(QWidget):
         self.update_selection_status()
         self.schema.clear()
         self.set_state("offline")
-        self.log.appendPlainText("MCP session closed. Server stderr: " + str(LOG))
+        self.append_log("MCP session closed. Server stderr: " + str(LOG))
         if self.status.text().startswith("MCP error"):
             try:
-                self.log.appendPlainText(LOG.read_text(encoding="utf-8", errors="replace")[-8000:])
+                self.append_log(LOG.read_text(encoding="utf-8", errors="replace")[-8000:])
             except OSError:
                 pass
         else:
@@ -378,6 +395,6 @@ class MCPPanel(QWidget):
         if self.worker and self.worker.isRunning():
             if self.state == "ready" and not self.chat_locked:
                 self.disconnect_mcp()
-            self.log.appendPlainText("Wait for the MCP operation/session to finish, then close again.")
+            self.append_log("Wait for the MCP operation/session to finish, then close again.")
             return False
         return True

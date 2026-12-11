@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from http_errors import describe_http_error
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit)
 
@@ -14,6 +14,43 @@ from PySide6.QtWidgets import QSplitter
 from PySide6.QtGui import QTextCursor, QTextCharFormat, QFont
 
 CONFIG = Path(__file__).with_name("config.json")
+
+class PromptInput(QLineEdit):
+    """Shell-style recall of submitted prompts, local to this session."""
+
+    def __init__(self):
+        super().__init__()
+        self.prompts = []
+        self.position = 0
+        self.draft = ""
+
+    def remember(self, text):
+        self.prompts.append(text)
+        self.position = len(self.prompts)
+        self.draft = ""
+
+    def keyPressEvent(self, event):
+        key = event.key()
+        if event.modifiers() == Qt.KeyboardModifier.NoModifier:
+            if key == Qt.Key.Key_Up:
+                if self.position == len(self.prompts):
+                    self.draft = self.text()
+                if self.position > 0:
+                    self.position -= 1
+                    self.setText(self.prompts[self.position])
+                    self.end(False)
+                event.accept()
+                return
+            if key == Qt.Key.Key_Down:
+                if self.position < len(self.prompts):
+                    self.position += 1
+                    self.setText(self.prompts[self.position]
+                                 if self.position < len(self.prompts) else self.draft)
+                    self.end(False)
+                event.accept()
+                return
+        super().keyPressEvent(event)
+
 
 class Worker(QThread):
     chunk = Signal(str)
@@ -59,9 +96,8 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.5")
+        self.setWindowTitle("MCP-chat | 0.5.0")
         self.resize(1400, 800)
-        self.history = []
         self.worker = None
         self.chat_busy = False
         self.connected_url = None
@@ -82,8 +118,8 @@ class Window(QWidget):
         self.chat = QTextEdit()
         self.chat.setAcceptRichText(False)
         self.chat.setReadOnly(True)
-        self.input = QLineEdit()
-        self.input.setPlaceholderText("Message...")
+        self.input = PromptInput()
+        self.input.setPlaceholderText("Message... (Up/Down: prompt history)")
         self.send = QPushButton("Send")
         self.stop_button = QPushButton("Stop")
         self.stop_button.hide()
@@ -130,7 +166,6 @@ class Window(QWidget):
         self.status.setText("Disconnected")
 
     def reset_chat(self, *_):
-        self.history.clear()
         self.chat.clear()
 
     def refresh_send(self):
@@ -176,6 +211,7 @@ class Window(QWidget):
         message = self.input.text().strip()
         if not message:
             return
+        self.input.remember(message)
         self.input.clear()
         self.append_chunk("\n")
         self.append_label("Q: ")
@@ -192,7 +228,7 @@ class Window(QWidget):
             self.status.setText("Config error: " + str(exc))
         if tools:
             self.worker = ToolWorker(self.connected_url, self.preferred,
-                                     self.history + [self.pending], tools,
+                                     [self.pending], tools,
                                      self.mcp_panel.worker, self.context.value())
             self.stop_button.setEnabled(True)
             self.stop_button.show()
@@ -200,7 +236,7 @@ class Window(QWidget):
             self.worker.result.connect(self.complete_tool_turn)
         else:
             self.worker = Worker(self.connected_url, {"model": self.preferred,
-                "messages": self.history + [self.pending], "stream": True,
+                "messages": [self.pending], "stream": True,
                 "options": {"num_ctx": self.context.value()}})
             self.worker.result.connect(self.complete)
         self.worker.chunk.connect(self.append_chunk)
@@ -218,7 +254,6 @@ class Window(QWidget):
         self.mcp_panel.note_request(request, "MODEL REQUEST")
 
     def complete_tool_turn(self, messages):
-        self.history = messages
         if not self.status.text().startswith("Error:"):
             self.status.setText("Connected")
 
@@ -238,7 +273,6 @@ class Window(QWidget):
         self.chat.ensureCursorVisible()
 
     def complete(self, text):
-        self.history.extend([self.pending, {"role": "assistant", "content": text}])
         self.status.setText("Connected")
 
     def closeEvent(self, event):

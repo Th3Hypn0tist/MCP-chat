@@ -2,6 +2,8 @@ import json
 import sys
 from pathlib import Path
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from http_errors import describe_http_error
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel)
@@ -49,13 +51,15 @@ class Worker(QThread):
             if not done:
                 raise RuntimeError("Incomplete Ollama response")
             self.result.emit("".join(parts))
+        except HTTPError as exc:
+            self.failed.emit(describe_http_error(exc))
         except Exception as exc:
             self.failed.emit(str(exc))
 
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.0")
+        self.setWindowTitle("MCP-chat | 0.4.1")
         self.resize(1400, 800)
         self.history = []
         self.worker = None

@@ -13,9 +13,9 @@ from PySide6.QtCore import QThread, Signal
 REF_LIST = 'list_reference_images'
 REF_READ = 'read_reference_image'
 REFERENCE_TOOLS = [
-    {'name': REF_LIST, 'description': 'List user-provided reference images available in the local reference panel. Call before choosing a reference image.',
+    {'name': REF_LIST, 'description': 'List user-provided reference images available in the local reference panel. Returns image IDs, filenames and aliases. Call before choosing a reference image.',
      'inputSchema': {'type': 'object', 'properties': {}}},
-    {'name': REF_READ, 'description': 'Read one user-provided reference image by its IMG identifier. Use its visual content to guide the current task.',
+    {'name': REF_READ, 'description': 'Read one user-provided reference image by its IMG identifier, alias or filename. Use its visual content to guide the current task.',
      'inputSchema': {'type': 'object', 'properties': {'id': {'type': 'string'}}, 'required': ['id']}},
 ]
 
@@ -102,11 +102,19 @@ class ToolWorker(QThread):
                                   for entry in self.references.values()]}
         else:
             ref = args.get("id")
-            entry = self.references.get(ref) if isinstance(ref, str) else None
-            if entry is None:
-                payload = {"isError": True, "error": "Unknown reference image ID"}
+            matches = []
+            if isinstance(ref, str) and ref.strip():
+                key = ref.strip().casefold()
+                matches = [e for e in self.references.values()
+                           if key == e["id"].casefold()]
+                if not matches:
+                    matches = [e for e in self.references.values()
+                               if key in (e["name"].casefold(), e.get("alias", "").casefold())]
+            if len(matches) != 1:
+                payload = {"isError": True, "error": "Unknown or ambiguous image reference; use IMG ID"}
             else:
-                payload = {"id": ref, "name": entry["name"],
+                entry = matches[0]
+                payload = {"id": entry["id"], "name": entry["name"], "alias": entry.get("alias", ""),
                            "notice": "Reference image attached to this tool result."}
                 images = [entry["data"]]
         self.local_response.emit({"tool": name,

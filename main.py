@@ -53,7 +53,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.2.0")
+        self.setWindowTitle("MCP-chat | 0.2.1")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -99,7 +99,6 @@ class Window(QWidget):
         self.send.clicked.connect(self.send_message)
         self.input.returnPressed.connect(self.send_message)
         self.clear.clicked.connect(self.reset_chat)
-        self.model.currentTextChanged.connect(self.reset_chat)
         self.url.textChanged.connect(self.invalidate)
         self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QComboBox {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
 

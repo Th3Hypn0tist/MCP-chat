@@ -98,7 +98,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.6")
+        self.setWindowTitle("MCP-chat | 0.7.7")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -315,6 +315,7 @@ class Window(QWidget):
                 "vision": vision, "num_ctx": self.context.value(),
                 "timeout_seconds": self.timeout_seconds(), "refine": refine})
             self.worker.refine_round.connect(self.on_refine_round)
+            self.worker.refine_view.connect(self.on_refine_view)
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.local_response.connect(self.mcp_panel.on_local_response)
             self.worker.result.connect(self.complete_tool_turn)
@@ -333,6 +334,9 @@ class Window(QWidget):
             self.status.setText(f"Refining | Round {number}")
         self.append_chunk(f"\n[Refinement round {number}]\n")
         self.mcp_panel.append_activity(f"Refinement round {number}")
+
+    def on_refine_view(self, label):
+        self.mcp_panel.append_activity("Viewport: " + label)
 
     def stop_tool_turn(self):
         if isinstance(self.worker, ToolWorker) and self.worker.isRunning():

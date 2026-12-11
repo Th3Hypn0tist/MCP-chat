@@ -1,0 +1,9 @@
+[
+  {
+    "name": "Blender",
+    "command": "uvx",
+    "args": [
+      "mcp-for-blender"
+    ]
+  }
+]

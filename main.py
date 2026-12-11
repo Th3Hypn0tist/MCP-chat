@@ -4,9 +4,9 @@ from pathlib import Path
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from http_errors import describe_http_error
-from PySide6.QtCore import QThread, Signal, Qt
+from PySide6.QtCore import QThread, Signal, Qt, QTime
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit)
+    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit, QTimeEdit)
 
 from mcp_panel import MCPPanel
 from reference_panel import ReferencePanel
@@ -58,10 +58,11 @@ class Worker(QThread):
     result = Signal(object)
     failed = Signal(str)
 
-    def __init__(self, url, payload=None):
+    def __init__(self, url, payload=None, timeout_seconds=1800):
         super().__init__()
         self.url = url
         self.payload = payload
+        self.timeout_seconds = timeout_seconds
 
     def run(self):
         try:
@@ -74,7 +75,7 @@ class Worker(QThread):
                 headers={"Content-Type": "application/json"})
             parts = []
             done = False
-            with urlopen(request, timeout=300) as response:
+            with urlopen(request, timeout=self.timeout_seconds) as response:
                 for line in response:
                     item = json.loads(line)
                     if item.get("error"):
@@ -97,7 +98,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.1")
+        self.setWindowTitle("MCP-chat | 0.7.2")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -121,6 +122,13 @@ class Window(QWidget):
         self.context.setSingleStep(2048)
         self.context.setValue(int(config.get("num_ctx", 16384)))
         self.context.setToolTip("Ollama context length in tokens; larger values require more memory.")
+        self.timeout = QTimeEdit()
+        self.timeout.setDisplayFormat("HH:mm")
+        self.timeout.setMinimumTime(QTime(0, 1))
+        self.timeout.setMaximumTime(QTime(23, 59))
+        minutes = max(1, min(1439, int(config.get("timeout_seconds", 1800)) // 60))
+        self.timeout.setTime(QTime(minutes // 60, minutes % 60))
+        self.timeout.setToolTip("Timeout per request, hours:minutes (not total task duration)")
         self.status = QLabel("Disconnected")
         self.chat = QTextEdit()
         self.chat.setAcceptRichText(False)
@@ -147,9 +155,13 @@ class Window(QWidget):
         role_row = QHBoxLayout()
         role_row.addWidget(QLabel('Role'))
         role_row.addWidget(self.role, 1)
+        role_row.addWidget(QLabel('Timeout'))
+        role_row.addWidget(self.timeout)
         layout.addLayout(role_row)
         layout.addWidget(self.status)
         self.mcp_panel = MCPPanel()
+        self.mcp_panel.timeout_seconds = self.timeout_seconds()
+        self.timeout.timeChanged.connect(self.update_timeout)
         self.mcp_panel.availability_changed.connect(self.refresh_send)
         split = QSplitter()
         split.addWidget(self.chat)
@@ -174,7 +186,14 @@ class Window(QWidget):
         self.input.returnPressed.connect(self.send_message)
         self.clear.clicked.connect(self.reset_chat)
         self.url.textChanged.connect(self.invalidate)
-        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QListWidget {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
+        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QTextEdit,QComboBox,QListWidget,QTimeEdit {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
+
+    def timeout_seconds(self):
+        value = self.timeout.time()
+        return value.hour() * 3600 + value.minute() * 60
+
+    def update_timeout(self, *_):
+        self.mcp_panel.timeout_seconds = self.timeout_seconds()
 
     def invalidate(self):
         self.connected_url = None
@@ -192,7 +211,7 @@ class Window(QWidget):
         self.chat_busy = state
         if not state:
             self.stop_button.hide()
-        for widget in (self.url, self.connect_button, self.model, self.clear, self.context, self.role):
+        for widget in (self.url, self.connect_button, self.model, self.clear, self.context, self.role, self.timeout):
             widget.setEnabled(not state)
         self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
@@ -271,7 +290,7 @@ class Window(QWidget):
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
         try:
-            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value(), "role": self.role.currentData()}, indent=2), encoding="utf-8")
+            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value(), "role": self.role.currentData(), "timeout_seconds": self.timeout_seconds()}, indent=2), encoding="utf-8")
         except OSError as exc:
             self.status.setText("Config error: " + str(exc))
         if refs and not vision:
@@ -279,21 +298,22 @@ class Window(QWidget):
         if tools or (refs and vision):
             self.worker = ToolWorker(self.connected_url, self.preferred,
                                      messages, tools,
-                                     self.mcp_panel.worker, self.context.value(), refs, vision)
+                                     self.mcp_panel.worker, self.context.value(), refs, vision, self.timeout_seconds())
             self.stop_button.setEnabled(True)
             self.stop_button.show()
             self.mcp_panel.log_json("MODEL TURN", {
                 "model": self.preferred, "role": role["id"],
                 "messages": self.worker.messages,
                 "tools": [t["function"]["name"] for t in self.worker.tools],
-                "vision": vision, "num_ctx": self.context.value()})
+                "vision": vision, "num_ctx": self.context.value(),
+                "timeout_seconds": self.timeout_seconds()})
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.local_response.connect(self.mcp_panel.on_local_response)
             self.worker.result.connect(self.complete_tool_turn)
         else:
             self.worker = Worker(self.connected_url, {"model": self.preferred,
                 "messages": messages, "stream": True,
-                "options": {"num_ctx": self.context.value()}})
+                "options": {"num_ctx": self.context.value()}}, timeout_seconds=self.timeout_seconds())
             self.worker.result.connect(self.complete)
         self.worker.chunk.connect(self.append_chunk)
         self.worker.failed.connect(self.error)

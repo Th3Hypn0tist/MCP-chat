@@ -2,6 +2,8 @@
 import json
 from concurrent.futures import Future
 from urllib.request import Request, urlopen
+from urllib.error import HTTPError
+from http_errors import describe_http_error
 
 from PySide6.QtCore import QThread, Signal
 
@@ -51,8 +53,11 @@ class ToolWorker(QThread):
                    "tools": self.tools, "stream": False}
         request = Request(self.url + "/api/chat", data=json.dumps(payload).encode(),
                           headers={"Content-Type": "application/json"})
-        with urlopen(request, timeout=300) as response:
-            data = json.load(response)
+        try:
+            with urlopen(request, timeout=300) as response:
+                data = json.load(response)
+        except HTTPError as exc:
+            raise RuntimeError(describe_http_error(exc)) from exc
         if data.get("error"):
             raise RuntimeError(data["error"])
         return data["message"]
@@ -62,9 +67,11 @@ class ToolWorker(QThread):
 
     def run(self):
         count = 0
+        received = False
         try:
             for _ in range(MAX_ROUNDS):
                 message = self.request_model()
+                received = True
                 calls = message.get("tool_calls") or []
                 content = message.get("content") or ""
                 self.messages.append(message)
@@ -113,5 +120,5 @@ class ToolWorker(QThread):
             self.result.emit(self.messages)
         except Exception as exc:
             self.failed.emit(str(exc))
-            # Retain completed tool calls and responses, including any side effects.
-            self.result.emit(self.messages)
+            # Retain tool history if the model responded; discard an initially rejected turn.
+            self.result.emit(self.messages if received else self.messages[:-1])

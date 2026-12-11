@@ -83,12 +83,13 @@ class MCPWorker(QThread):
                         item = await self.queue.get()
                         if item is None:
                             break
-                        name, arguments, *extra = item
+                        name, arguments, future, timeout_seconds = item
                         start = time.monotonic()
                         try:
                             if name not in allowed:
                                 raise ValueError("Unknown tool: " + name)
-                            result = await session.call_tool(name, arguments=arguments)
+                            result = await session.call_tool(name, arguments=arguments,
+                                read_timeout_seconds=timedelta(seconds=timeout_seconds))
                             payload = result.model_dump(mode="json", by_alias=True)
                         except Exception as exc:
                             payload = {"isError": True, "error": repr(exc)}
@@ -96,8 +97,8 @@ class MCPWorker(QThread):
                             "tool": name, "elapsed_ms": round((time.monotonic() - start) * 1000),
                             "result": payload,
                         }
-                        if extra:
-                            extra[0].set_result(reply)
+                        if future is not None:
+                            future.set_result(reply)
                         self.response.emit(reply)
 
 
@@ -109,6 +110,7 @@ class MCPPanel(QWidget):
         self.tools = {}
         self.calling = False
         self.chat_locked = False
+        self.timeout_seconds = 1800
         self.state = 'offline'
         self.profiles = json.loads(Path(__file__).with_name('mcp_targets.json').read_text(encoding='utf-8'))
         self.target_name = None
@@ -316,7 +318,7 @@ class MCPPanel(QWidget):
         except ValueError as exc:
             self.status.setText(str(exc))
             return
-        if not self.worker or not self.worker.submit((name, args)):
+        if not self.worker or not self.worker.submit((name, args, None, self.timeout_seconds)):
             self.status.setText("MCP session is unavailable")
             return
         self.calling = True

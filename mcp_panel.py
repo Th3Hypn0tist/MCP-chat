@@ -1,4 +1,4 @@
-"""Standalone MCP tool explorer. No model is involved in this stage."""
+"""Standalone MCP tool explorer and shared session."""
 import asyncio
 import json
 import os
@@ -9,10 +9,10 @@ from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
-from PySide6.QtCore import QThread, Signal
+from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QComboBox, QPlainTextEdit, QMessageBox, QSplitter,
+    QComboBox, QPlainTextEdit, QMessageBox, QSplitter, QListWidget, QListWidgetItem,
 )
 
 LOG = Path(__file__).with_name("mcp-server.log")
@@ -83,7 +83,7 @@ class MCPWorker(QThread):
                         item = await self.queue.get()
                         if item is None:
                             break
-                        name, arguments = item
+                        name, arguments, *extra = item
                         start = time.monotonic()
                         try:
                             if name not in allowed:
@@ -92,10 +92,13 @@ class MCPWorker(QThread):
                             payload = result.model_dump(mode="json", by_alias=True)
                         except Exception as exc:
                             payload = {"isError": True, "error": repr(exc)}
-                        self.response.emit({
+                        reply = {
                             "tool": name, "elapsed_ms": round((time.monotonic() - start) * 1000),
                             "result": payload,
-                        })
+                        }
+                        if extra:
+                            extra[0].set_result(reply)
+                        self.response.emit(reply)
 
 
 class MCPPanel(QWidget):
@@ -104,6 +107,8 @@ class MCPPanel(QWidget):
         self.worker = None
         self.tools = {}
         self.calling = False
+        self.chat_locked = False
+        self.state = 'offline'
         layout = QVBoxLayout(self)
         layout.addWidget(QLabel("MCP | Manual tool explorer"))
         row = QHBoxLayout()
@@ -120,6 +125,10 @@ class MCPPanel(QWidget):
         layout.addWidget(self.status)
         self.selector = QComboBox()
         layout.addWidget(self.selector)
+        layout.addWidget(QLabel('Tools exposed to model (opt-in)'))
+        self.enabled_tools = QListWidget()
+        self.enabled_tools.setMaximumHeight(120)
+        layout.addWidget(self.enabled_tools)
         split = QSplitter()
         self.schema = QPlainTextEdit()
         self.schema.setReadOnly(True)
@@ -144,8 +153,10 @@ class MCPPanel(QWidget):
         self.log.appendPlainText(label + "\n" + json.dumps(value, indent=2, ensure_ascii=False))
 
     def set_state(self, state):
-        offline = state == "offline"
-        ready = state == "ready"
+        self.state = state
+        offline = state == "offline" and not self.chat_locked
+        ready = state == "ready" and not self.chat_locked
+        self.enabled_tools.setEnabled(ready)
         self.command.setEnabled(offline)
         self.args.setEnabled(offline)
         self.connect_button.setEnabled(offline)
@@ -167,6 +178,7 @@ class MCPPanel(QWidget):
             return
         self.tools = {}
         self.selector.clear()
+        self.enabled_tools.clear()
         self.schema.clear()
         self.set_state("busy")
         self.status.setText("Starting MCP server...")
@@ -181,10 +193,26 @@ class MCPPanel(QWidget):
     def on_discovered(self, data):
         self.tools = {t["name"]: t for t in data["tools"]}
         self.selector.addItems(self.tools.keys())
+        self.enabled_tools.clear()
+        for name in sorted(self.tools):
+            item = QListWidgetItem(name)
+            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+            item.setCheckState(Qt.CheckState.Unchecked)
+            self.enabled_tools.addItem(item)
         self.select_tool(self.selector.currentText())
         self.log_json("INITIALIZE / TOOLS LIST", data)
         self.status.setText(f"MCP connected | {len(self.tools)} tools")
         self.set_state("ready")
+
+    def selected_tools(self):
+        if self.state != 'ready' or not self.worker or not self.worker.isRunning():
+            return []
+        return [self.tools[item.text()] for i in range(self.enabled_tools.count())
+                if (item := self.enabled_tools.item(i)).checkState() == Qt.CheckState.Checked]
+
+    def lock_for_chat(self, locked):
+        self.chat_locked = locked
+        self.set_state(self.state)
 
     def select_tool(self, name):
         tool = self.tools.get(name)

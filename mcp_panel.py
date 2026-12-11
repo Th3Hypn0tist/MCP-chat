@@ -324,6 +324,13 @@ class MCPPanel(QWidget):
         self.status.setText("Executing " + name)
         self.note_request({"name": name, "arguments": args})
 
+    def on_local_response(self, result):
+        self.log_json("LOCAL RESPONSE", result)
+        outcome = "Error" if result["result"].get("isError") else "Done"
+        self.activity.appendPlainText(f'{outcome}: {result["tool"]} ({result["elapsed_ms"]} ms)')
+        self.status.setText("Tool error" if result["result"].get("isError") else
+                            (f"{self.target_name} connected" if self.target_name else "No target selected"))
+
     def on_response(self, result):
         self.calling = False
         self.log_json("RESPONSE", result)

@@ -1,15 +1,12 @@
 """Ollama native tool calling over an existing MCP session."""
 import json
 from concurrent.futures import Future
+from threading import Event
 from urllib.request import Request, urlopen
 from urllib.error import HTTPError
 from http_errors import describe_http_error
 
 from PySide6.QtCore import QThread, Signal
-
-MAX_ROUNDS = 6
-MAX_CALLS = 12
-
 
 def ollama_tools(tools):
     return [{"type": "function", "function": {
@@ -47,6 +44,10 @@ class ToolWorker(QThread):
         self.tools = ollama_tools(tools)
         self.allowed = {t["name"] for t in tools}
         self.mcp_worker = mcp_worker
+        self.stop_requested = Event()
+
+    def stop(self):
+        self.stop_requested.set()
 
     def request_model(self):
         payload = {"model": self.model, "messages": self.messages,
@@ -66,10 +67,9 @@ class ToolWorker(QThread):
         self.messages.append({"role": "tool", "tool_name": name, "content": content})
 
     def run(self):
-        count = 0
         received = False
         try:
-            for _ in range(MAX_ROUNDS):
+            while not self.stop_requested.is_set():
                 message = self.request_model()
                 received = True
                 calls = message.get("tool_calls") or []
@@ -80,7 +80,7 @@ class ToolWorker(QThread):
                 if not calls:
                     self.result.emit(self.messages)
                     return
-                stopped = False
+                stopped = self.stop_requested.is_set()
                 for call in calls:
                     function = call.get("function") or {}
                     name = function.get("name") or ""
@@ -88,8 +88,9 @@ class ToolWorker(QThread):
                     try:
                         if isinstance(args, str):
                             args = json.loads(args)
-                        if stopped or count >= MAX_CALLS:
-                            raise ValueError("Not executed: turn stopped or call limit reached")
+                        if stopped or self.stop_requested.is_set():
+                            stopped = True
+                            raise ValueError("Not executed: turn stopped")
                         if name not in self.allowed or not isinstance(args, dict):
                             raise ValueError("Tool not enabled or invalid arguments")
                         approval = Future()
@@ -97,7 +98,9 @@ class ToolWorker(QThread):
                         if not approval.result():
                             stopped = True
                             raise ValueError("User declined the tool call")
-                        count += 1
+                        if self.stop_requested.is_set():
+                            stopped = True
+                            raise ValueError("Not executed: turn stopped")
                         future = Future()
                         self.request_log.emit({"name": name, "arguments": args})
                         if not self.mcp_worker.submit((name, args, future)):
@@ -116,8 +119,8 @@ class ToolWorker(QThread):
                     self.chunk.emit("\n[Tool turn stopped.]\n")
                     self.result.emit(self.messages)
                     return
-            self.chunk.emit("\n[Tool round limit reached.]\n")
-            self.result.emit(self.messages)
+            self.chunk.emit("\n[Tool turn stopped.]\n")
+            self.result.emit(self.messages if received else self.messages[:-1])
         except Exception as exc:
             self.failed.emit(str(exc))
             # Retain tool history if the model responded; discard an initially rejected turn.

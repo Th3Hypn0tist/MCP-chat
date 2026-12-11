@@ -98,7 +98,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.7")
+        self.setWindowTitle("MCP-chat | 0.7.8")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -291,7 +291,7 @@ class Window(QWidget):
         vision = self.model_vision(self.model.currentText()) if (tools or refs) else False
         refine = self.refine.isChecked()
         if refine and (not refs or not vision or not {"look", "execute_blender_code"} <= {t["name"] for t in tools}):
-            self.error("Refine loop requires reference images, a vision model, and enabled look and execute_blender_code tools.")
+            self.error("Refine loop requires checked reference images, a vision model, and enabled look and execute_blender_code tools.")
             return
         self.busy(True)
         self.status.setText("Generating...")

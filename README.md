@@ -2,9 +2,10 @@
 
 Standalone Python/PySide6 desktop client for LAN Ollama and local STDIO MCP servers. No web backend or database.
 
-## Version 0.2.0
+## Version 0.2.1
 
 - Ollama model discovery and streaming chat.
+- Switching models preserves the visible chat and conversation context; New chat clears both. Reconnecting to an Ollama endpoint still starts a fresh conversation.
 - Configurable MCP executable and JSON argument array.
 - Persistent MCP session with tool discovery, schema inspection, manual JSON arguments and explicit approval for each call.
 - Request/result JSON, elapsed time and server stderr log.

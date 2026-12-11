@@ -102,6 +102,7 @@ class MCPWorker(QThread):
 
 
 class MCPPanel(QWidget):
+    availability_changed = Signal()
     def __init__(self):
         super().__init__()
         self.worker = None
@@ -109,28 +110,32 @@ class MCPPanel(QWidget):
         self.calling = False
         self.chat_locked = False
         self.state = 'offline'
+        self.profiles = json.loads(Path(__file__).with_name('mcp_targets.json').read_text(encoding='utf-8'))
+        self.target_name = None
+        self.switch_pending = False
         layout = QVBoxLayout(self)
         header = QHBoxLayout()
-        header.addWidget(QLabel("MCP tools"), 1)
+        header.addWidget(QLabel("Target"), 1)
         self.settings_button = QPushButton("Advanced")
         header.addWidget(self.settings_button)
         layout.addLayout(header)
-
-        self.status = QLabel("MCP disconnected")
+        self.target = QComboBox()
+        self.target.addItem("None")
+        for profile in self.profiles:
+            self.target.addItem(profile["name"])
+        layout.addWidget(self.target)
+        self.status = QLabel("No target selected")
         self.status.setWordWrap(True)
         layout.addWidget(self.status)
-        self.connect_button = QPushButton("Connect MCP")
+        self.connect_button = QPushButton("Retry connection")
+        layout.addWidget(self.connect_button)
         self.disconnect_button = QPushButton("Disconnect")
-        row = QHBoxLayout()
-        row.addWidget(self.connect_button)
-        row.addWidget(self.disconnect_button)
-        layout.addLayout(row)
+        self.disconnect_button.hide()
+        layout.addStretch(1)
 
         self.enabled_tools = QListWidget()
-        self.enabled_tools.setToolTip("Check only the tools the model may use.")
-        layout.addWidget(self.enabled_tools, 1)
-        self.selection_status = QLabel("0 tools enabled for model")
-        layout.addWidget(self.selection_status)
+        self.enabled_tools.setToolTip("Optional technical restrictions for the selected target.")
+        self.selection_status = QLabel()
         self.enabled_tools.itemChanged.connect(self.update_selection_status)
 
         self.advanced = QDialog(self)
@@ -147,6 +152,10 @@ class MCPPanel(QWidget):
         config.addWidget(QLabel("Arguments"))
         config.addWidget(self.args, 2)
         details.addLayout(config)
+        details.addWidget(QLabel("Tools exposed to model (advanced restrictions)"))
+        self.enabled_tools.setMaximumHeight(150)
+        details.addWidget(self.enabled_tools)
+        details.addWidget(self.selection_status)
         details.addWidget(QLabel("Manual tool explorer"))
         self.selector = QComboBox()
         details.addWidget(self.selector)
@@ -168,11 +177,39 @@ class MCPPanel(QWidget):
         close.clicked.connect(self.advanced.hide)
         details.addWidget(close)
         self.settings_button.clicked.connect(self.advanced.show)
-        self.connect_button.clicked.connect(self.connect_mcp)
+        self.connect_button.clicked.connect(self.retry_target)
+        self.target.currentIndexChanged.connect(self.change_target)
         self.disconnect_button.clicked.connect(self.disconnect_mcp)
         self.selector.currentTextChanged.connect(self.select_tool)
         self.execute.clicked.connect(self.call_tool)
         self.set_state("offline")
+
+    def retry_target(self):
+        if self.target.currentIndex() > 0 and self.state == "offline":
+            self.start_target()
+
+    def change_target(self, *_):
+        if self.worker and self.worker.isRunning():
+            self.switch_pending = True
+            self.disconnect_mcp()
+        else:
+            self.start_target()
+
+    def start_target(self):
+        index = self.target.currentIndex()
+        if index <= 0:
+            self.target_name = None
+            self.status.setText("No target selected")
+            self.set_state("offline")
+            return
+        profile = self.profiles[index - 1]
+        self.target_name = profile["name"]
+        self.command.setText(profile["command"])
+        self.args.setText(json.dumps(profile["args"]))
+        self.connect_mcp()
+
+    def target_available(self):
+        return self.target.currentIndex() == 0 or self.state == "ready"
 
     def update_selection_status(self, *_):
         count = sum(self.enabled_tools.item(i).checkState() == Qt.CheckState.Checked
@@ -189,11 +226,16 @@ class MCPPanel(QWidget):
         self.enabled_tools.setEnabled(ready)
         self.command.setEnabled(offline)
         self.args.setEnabled(offline)
-        self.connect_button.setEnabled(offline)
+        self.target.setEnabled(not self.chat_locked and state in ("offline", "ready"))
+        self.connect_button.setVisible(offline and self.target.currentIndex() > 0)
+        self.connect_button.setEnabled(offline and self.target.currentIndex() > 0)
+        self.command.setReadOnly(True)
+        self.args.setReadOnly(True)
         self.disconnect_button.setEnabled(ready)
         self.selector.setEnabled(ready)
         self.arguments.setEnabled(ready)
         self.execute.setEnabled(ready and bool(self.tools))
+        self.availability_changed.emit()
 
     def connect_mcp(self):
         try:
@@ -228,12 +270,12 @@ class MCPPanel(QWidget):
         for name in sorted(self.tools):
             item = QListWidgetItem(name)
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(Qt.CheckState.Unchecked)
+            item.setCheckState(Qt.CheckState.Checked)
             self.enabled_tools.addItem(item)
         self.update_selection_status()
         self.select_tool(self.selector.currentText())
         self.log_json("INITIALIZE / TOOLS LIST", data)
-        self.status.setText(f"MCP connected | {len(self.tools)} tools")
+        self.status.setText(f"{self.target_name} connected")
         self.set_state("ready")
 
     def selected_tools(self):
@@ -307,6 +349,9 @@ class MCPPanel(QWidget):
         worker, self.worker = self.worker, None
         if worker:
             worker.deleteLater()
+        if self.switch_pending:
+            self.switch_pending = False
+            self.start_target()
 
     def disconnect_mcp(self):
         if self.worker and self.worker.isRunning() and self.worker.submit(None):
@@ -315,7 +360,7 @@ class MCPPanel(QWidget):
 
     def can_close(self):
         if self.worker and self.worker.isRunning():
-            if self.disconnect_button.isEnabled():
+            if self.state == "ready" and not self.chat_locked:
                 self.disconnect_mcp()
             self.log.appendPlainText("Wait for the MCP operation/session to finish, then close again.")
             return False

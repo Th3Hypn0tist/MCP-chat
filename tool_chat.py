@@ -36,10 +36,11 @@ class ToolWorker(QThread):
     approval = Signal(object)
     request_log = Signal(object)
 
-    def __init__(self, url, model, history, tools, mcp_worker):
+    def __init__(self, url, model, history, tools, mcp_worker, num_ctx=16384):
         super().__init__()
         self.url = url
         self.model = model
+        self.num_ctx = num_ctx
         self.messages = list(history)
         self.tools = ollama_tools(tools)
         self.allowed = {t["name"] for t in tools}
@@ -51,7 +52,8 @@ class ToolWorker(QThread):
 
     def request_model(self):
         payload = {"model": self.model, "messages": self.messages,
-                   "tools": self.tools, "stream": False}
+                   "tools": self.tools, "stream": False,
+                   "options": {"num_ctx": self.num_ctx}}
         request = Request(self.url + "/api/chat", data=json.dumps(payload).encode(),
                           headers={"Content-Type": "application/json"})
         try:

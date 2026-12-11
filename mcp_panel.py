@@ -93,7 +93,7 @@ class MCPWorker(QThread):
                                 read_timeout_seconds=timedelta(seconds=timeout_seconds))
                             payload = result.model_dump(mode="json", by_alias=True)
                         except Exception as exc:
-                            payload = {"isError": True, "error": repr(exc)}
+                            payload = {"isError": True, "error": repr(exc), "client_failure": True}
                         reply = {
                             "tool": name, "elapsed_ms": round((time.monotonic() - start) * 1000),
                             "result": payload,

@@ -10,7 +10,6 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
 
 from mcp_panel import MCPPanel
 from tool_chat import ToolWorker
-from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QSplitter
 
 CONFIG = Path(__file__).with_name("config.json")
@@ -59,7 +58,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.3")
+        self.setWindowTitle("MCP-chat | 0.4.4")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -192,7 +191,6 @@ class Window(QWidget):
                                      self.mcp_panel.worker, self.context.value())
             self.stop_button.setEnabled(True)
             self.stop_button.show()
-            self.worker.approval.connect(self.approve_tool)
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.result.connect(self.complete_tool_turn)
         else:
@@ -211,22 +209,8 @@ class Window(QWidget):
             self.stop_button.setEnabled(False)
             self.status.setText('Stopping after current request...')
 
-    def approve_tool(self, request):
-        if self.worker.stop_requested.is_set():
-            request['future'].set_result(False)
-            return
-        name = request["name"]
-        arguments = request["arguments"]
-        answer = QMessageBox.question(
-            self, "Approve model tool call",
-            f"Execute {name}?\n\n{json.dumps(arguments, indent=2, ensure_ascii=False)}",
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            QMessageBox.StandardButton.No,
-        )
-        request["future"].set_result(answer == QMessageBox.StandardButton.Yes)
-
     def log_tool_request(self, request):
-        self.mcp_panel.log_json("MODEL REQUEST", request)
+        self.mcp_panel.note_request(request, "MODEL REQUEST")
 
     def complete_tool_turn(self, messages):
         self.history = messages

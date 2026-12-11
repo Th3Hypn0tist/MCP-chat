@@ -9,6 +9,7 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox, QTextEdit)
 
 from mcp_panel import MCPPanel
+from reference_panel import ReferencePanel
 from tool_chat import ToolWorker
 from PySide6.QtWidgets import QSplitter
 from PySide6.QtGui import QTextCursor, QTextCharFormat, QFont
@@ -96,11 +97,12 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.5.0")
+        self.setWindowTitle("MCP-chat | 0.6.0")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
         self.connected_url = None
+        self.capabilities = {}
         try:
             config = json.loads(CONFIG.read_text(encoding="utf-8"))
         except (OSError, ValueError):
@@ -142,7 +144,12 @@ class Window(QWidget):
         self.mcp_panel.availability_changed.connect(self.refresh_send)
         split = QSplitter()
         split.addWidget(self.chat)
-        split.addWidget(self.mcp_panel)
+        self.references = ReferencePanel()
+        side = QSplitter(Qt.Orientation.Vertical)
+        side.addWidget(self.mcp_panel)
+        side.addWidget(self.references)
+        side.setSizes([450, 300])
+        split.addWidget(side)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
         split.setSizes([1100, 270])
@@ -180,6 +187,7 @@ class Window(QWidget):
             widget.setEnabled(not state)
         self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
+        self.references.setEnabled(not state)
 
     def connect_server(self):
         self.invalidate()
@@ -192,6 +200,7 @@ class Window(QWidget):
         self.worker.start()
 
     def connected(self, data):
+        self.capabilities.clear()
         self.model.clear()
         self.model.addItems(sorted((m["name"] for m in data.get("models", [])), key=str.casefold))
         index = self.model.findText(self.preferred)
@@ -204,6 +213,21 @@ class Window(QWidget):
     def error(self, message):
         self.status.setText("Error: " + message)
         self.append_chunk("\n[Error] " + message)
+
+    def model_vision(self, name):
+        # Ollama reports model capabilities through /api/show.
+        key = (self.connected_url, name)
+        if key not in self.capabilities:
+            try:
+                request = Request(self.connected_url + "/api/show",
+                    data=json.dumps({"model": name}).encode(),
+                    headers={"Content-Type": "application/json"})
+                with urlopen(request, timeout=5) as response:
+                    capabilities = json.load(response).get("capabilities", [])
+                self.capabilities[key] = "vision" in capabilities
+            except Exception:
+                return False
+        return self.capabilities[key]
 
     def send_message(self):
         if not self.send.isEnabled():
@@ -219,6 +243,8 @@ class Window(QWidget):
         self.append_label("A: ")
         self.pending = {"role": "user", "content": message}
         tools = self.mcp_panel.selected_tools()
+        refs = self.references.snapshot()
+        vision = self.model_vision(self.model.currentText()) if (tools or refs) else False
         self.busy(True)
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
@@ -226,13 +252,16 @@ class Window(QWidget):
             CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value()}, indent=2), encoding="utf-8")
         except OSError as exc:
             self.status.setText("Config error: " + str(exc))
-        if tools:
+        if refs and not vision:
+            self.append_chunk("[Reference images unavailable: model vision capability not reported.]\n")
+        if tools or (refs and vision):
             self.worker = ToolWorker(self.connected_url, self.preferred,
                                      [self.pending], tools,
-                                     self.mcp_panel.worker, self.context.value())
+                                     self.mcp_panel.worker, self.context.value(), refs, vision)
             self.stop_button.setEnabled(True)
             self.stop_button.show()
             self.worker.request_log.connect(self.log_tool_request)
+            self.worker.local_response.connect(self.mcp_panel.on_local_response)
             self.worker.result.connect(self.complete_tool_turn)
         else:
             self.worker = Worker(self.connected_url, {"model": self.preferred,

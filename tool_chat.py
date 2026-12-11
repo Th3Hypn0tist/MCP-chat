@@ -47,9 +47,10 @@ class ToolWorker(QThread):
     failed = Signal(str)
     request_log = Signal(object)
     local_response = Signal(object)
+    refine_round = Signal(int)
 
     def __init__(self, url, model, history, tools, mcp_worker, num_ctx=16384,
-                 references=None, vision=False, timeout_seconds=1800):
+                 references=None, vision=False, timeout_seconds=1800, refine=False):
         super().__init__()
         self.url = url
         self.model = model
@@ -58,6 +59,9 @@ class ToolWorker(QThread):
         self.messages = list(history)
         self.references = references or {}
         self.vision = vision
+        self.refine = refine
+        self.reference_ids = []
+        self.round_number = 0
         local = REFERENCE_TOOLS if self.references and self.vision else []
         self.local_tools = {t["name"] for t in local}
         tools = [t for t in tools if t["name"] not in self.local_tools] + local
@@ -73,6 +77,26 @@ class ToolWorker(QThread):
                     self.messages[0]["content"] + "\n\n" + instructions}
             else:
                 self.messages.insert(0, {"role": "system", "content": instructions})
+        if self.refine:
+            if not self.vision or not self.references or not {"look", "execute_blender_code"} <= self.allowed:
+                raise ValueError("Refine loop requires vision, references, look and execute_blender_code")
+            instruction = (
+                "Continuous visual refinement is enabled. Each round starts with a fresh viewport "
+                "image and, after the first round, the reference images already selected in earlier "
+                "rounds. In the first round, read the relevant reference images using the reference "
+                "tools before editing. Compare the current scene with the references, choose a "
+                "specific improvement, inspect object names as necessary and apply the improvement "
+                "using native bpy. Preserve existing correct work. Prefer small targeted changes "
+                "rather than rebuilding the whole scene. Verify the edits with look when useful. "
+                "Finish each round with a brief factual report. Do not invent changes if nothing "
+                "needs improvement. The client will start the next round until the user presses Stop."
+            )
+            if self.messages and self.messages[0].get("role") == "system":
+                self.messages[0] = {**self.messages[0], "content":
+                    self.messages[0]["content"] + "\n\n" + instruction}
+            else:
+                self.messages.insert(0, {"role": "system", "content": instruction})
+        self.base_messages = [dict(message) for message in self.messages]
         self.mcp_worker = mcp_worker
         self.stop_requested = Event()
 
@@ -123,6 +147,8 @@ class ToolWorker(QThread):
                 payload = {"id": entry["id"], "name": entry["name"], "alias": entry.get("alias", ""),
                            "notice": "Reference image attached to this tool result."}
                 images = [entry["data"]]
+                if entry["id"] not in self.reference_ids:
+                    self.reference_ids.append(entry["id"])
         self.local_response.emit({"tool": name,
             "elapsed_ms": round((time.monotonic() - start) * 1000),
             "result": payload})
@@ -145,9 +171,59 @@ class ToolWorker(QThread):
             images.append(data)
         return images
 
+    def call_remote(self, name, args):
+        if self.stop_requested.is_set():
+            raise InterruptedError("Turn stopped")
+        future = Future()
+        self.request_log.emit({"name": name, "arguments": args})
+        if not self.mcp_worker or not self.mcp_worker.submit((name, args, future, self.timeout_seconds)):
+            raise RuntimeError("MCP session unavailable")
+        try:
+            return future.result(timeout=self.timeout_seconds + 20)["result"]
+        except Exception as exc:
+            raise RuntimeError("MCP response unavailable; execution status unknown") from exc
+
+    def begin_refinement_round(self):
+        if self.stop_requested.is_set():
+            return False
+        self.round_number += 1
+        self.refine_round.emit(self.round_number)
+        # Capture independently of model tool choices. Never reuse stale viewport pixels.
+        try:
+            result = self.call_remote("look", {})
+        except InterruptedError:
+            return False
+        if self.stop_requested.is_set():
+            return False
+        images = self.mcp_images(result)
+        if result.get("isError") or not images:
+            raise RuntimeError("Refine loop stopped: look did not return a usable viewport image")
+        # Each completed round is a fresh context. Keep only the original task,
+        # role, latest viewport and references explicitly read by the model.
+        self.messages = [dict(message) for message in self.base_messages]
+        ref_images = [self.references[ref] for ref in self.reference_ids]
+        labels = [f'{entry["id"]} ({entry["alias"] or entry["name"]})'
+                  for entry in ref_images]
+        note = (
+            f"\n\nRefinement round {self.round_number}. "
+            f"The first {len(images)} attached image(s) show the current Blender viewport."
+        )
+        if labels:
+            note += " The following reference images, in order, are: " + ", ".join(labels) + "."
+        else:
+            note += " Read the relevant reference image(s) before changing the scene."
+        note += " Compare against the reference and improve the existing scene, not an imaginary scene."
+        user = self.messages[-1]
+        self.messages[-1] = {**user, "content": user["content"] + note,
+                             "images": images + [entry["data"] for entry in ref_images]}
+        return True
+
     def run(self):
         received = False
         try:
+            if self.refine and not self.begin_refinement_round():
+                self.result.emit(self.messages)
+                return
             while not self.stop_requested.is_set():
                 message = self.request_model()
                 received = True
@@ -157,8 +233,17 @@ class ToolWorker(QThread):
                 if content:
                     self.chunk.emit(content + ("\n" if calls else ""))
                 if not calls:
-                    self.result.emit(self.messages)
-                    return
+                    if not self.refine:
+                        self.result.emit(self.messages)
+                        return
+                    if self.stop_requested.is_set():
+                        break
+                    if not self.reference_ids:
+                        raise RuntimeError("Refine loop stopped: no reference image was read by the model")
+                    self.chunk.emit("\n")
+                    if not self.begin_refinement_round():
+                        break
+                    continue
                 stopped = self.stop_requested.is_set()
                 for call in calls:
                     function = call.get("function") or {}
@@ -175,20 +260,21 @@ class ToolWorker(QThread):
                         if self.stop_requested.is_set():
                             stopped = True
                             raise ValueError("Not executed: turn stopped")
-                        self.request_log.emit({"name": name, "arguments": args})
                         if name in self.local_tools:
+                            self.request_log.emit({"name": name, "arguments": args})
                             self.reference_call(name, args)
                             continue
-                        future = Future()
-                        if not self.mcp_worker or not self.mcp_worker.submit((name, args, future, self.timeout_seconds)):
-                            stopped = True
-                            raise RuntimeError("MCP session unavailable")
+                        if self.refine and name == "execute_blender_code" and not self.reference_ids:
+                            raise ValueError("Read a relevant reference image before editing in refine mode")
                         try:
-                            reply = future.result(timeout=self.timeout_seconds + 20)
-                        except Exception:
+                            result = self.call_remote(name, args)
+                        except (RuntimeError, InterruptedError):
                             stopped = True
-                            raise RuntimeError("MCP response unavailable; execution status unknown")
-                        self.add_tool_result(name, tool_content(reply["result"]), self.mcp_images(reply["result"]))
+                            raise
+                        self.add_tool_result(name, tool_content(result), self.mcp_images(result))
+                        if self.refine and result.get("isError"):
+                            stopped = True
+                            self.chunk.emit("\n[Refine loop stopped: MCP tool error.]\n")
                     except Exception as exc:
                         self.add_tool_result(name, json.dumps({"isError": True, "error": str(exc)}))
                         self.chunk.emit("\n[Tool: " + name + " — " + str(exc) + "]\n")

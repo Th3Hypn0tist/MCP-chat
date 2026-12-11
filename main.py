@@ -55,7 +55,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.3.0")
+        self.setWindowTitle("MCP-chat | 0.3.1")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -91,7 +91,9 @@ class Window(QWidget):
         split = QSplitter()
         split.addWidget(self.chat)
         split.addWidget(self.mcp_panel)
-        split.setSizes([650, 650])
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 1)
+        split.setSizes([1030, 340])
         layout.addWidget(split, 1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.input)
@@ -102,7 +104,7 @@ class Window(QWidget):
         self.input.returnPressed.connect(self.send_message)
         self.clear.clicked.connect(self.reset_chat)
         self.url.textChanged.connect(self.invalidate)
-        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QComboBox {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
+        self.setStyleSheet("QWidget {background:#17191d;color:#e5e7eb;font-size:14px;} QLineEdit,QPlainTextEdit,QComboBox,QListWidget {background:#22262c;border:1px solid #454b54;padding:8px;} QPushButton {background:#343b45;padding:8px;border:1px solid #515966;} QPushButton:disabled {color:#777;}")
 
     def invalidate(self):
         self.connected_url = None

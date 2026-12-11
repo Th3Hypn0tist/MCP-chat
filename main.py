@@ -59,7 +59,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.1")
+        self.setWindowTitle("MCP-chat | 0.4.2")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -79,6 +79,8 @@ class Window(QWidget):
         self.input = QLineEdit()
         self.input.setPlaceholderText("Message...")
         self.send = QPushButton("Send")
+        self.stop_button = QPushButton("Stop")
+        self.stop_button.hide()
         self.clear = QPushButton("New chat")
         self.send.setEnabled(False)
         layout = QVBoxLayout(self)
@@ -104,9 +106,11 @@ class Window(QWidget):
         bottom = QHBoxLayout()
         bottom.addWidget(self.input)
         bottom.addWidget(self.send)
+        bottom.addWidget(self.stop_button)
         layout.addLayout(bottom)
         self.connect_button.clicked.connect(self.connect_server)
         self.send.clicked.connect(self.send_message)
+        self.stop_button.clicked.connect(self.stop_tool_turn)
         self.input.returnPressed.connect(self.send_message)
         self.clear.clicked.connect(self.reset_chat)
         self.url.textChanged.connect(self.invalidate)
@@ -127,6 +131,8 @@ class Window(QWidget):
 
     def busy(self, state):
         self.chat_busy = state
+        if not state:
+            self.stop_button.hide()
         for widget in (self.url, self.connect_button, self.model, self.clear):
             widget.setEnabled(not state)
         self.refresh_send()
@@ -177,6 +183,8 @@ class Window(QWidget):
             self.worker = ToolWorker(self.connected_url, self.preferred,
                                      self.history + [self.pending], tools,
                                      self.mcp_panel.worker)
+            self.stop_button.setEnabled(True)
+            self.stop_button.show()
             self.worker.approval.connect(self.approve_tool)
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.result.connect(self.complete_tool_turn)
@@ -189,7 +197,16 @@ class Window(QWidget):
         self.worker.finished.connect(lambda: self.busy(False))
         self.worker.start()
 
+    def stop_tool_turn(self):
+        if isinstance(self.worker, ToolWorker) and self.worker.isRunning():
+            self.worker.stop()
+            self.stop_button.setEnabled(False)
+            self.status.setText('Stopping after current request...')
+
     def approve_tool(self, request):
+        if self.worker.stop_requested.is_set():
+            request['future'].set_result(False)
+            return
         name = request["name"]
         arguments = request["arguments"]
         answer = QMessageBox.question(

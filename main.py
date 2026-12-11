@@ -7,6 +7,8 @@ from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel)
 
 from mcp_panel import MCPPanel
+from tool_chat import ToolWorker
+from PySide6.QtWidgets import QMessageBox
 from PySide6.QtWidgets import QSplitter
 
 CONFIG = Path(__file__).with_name("config.json")
@@ -53,7 +55,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.2.1")
+        self.setWindowTitle("MCP-chat | 0.3.0")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -115,6 +117,7 @@ class Window(QWidget):
         for widget in (self.url, self.connect_button, self.model, self.clear):
             widget.setEnabled(not state)
         self.send.setEnabled(not state and bool(self.connected_url) and bool(self.model.currentText()))
+        self.mcp_panel.lock_for_chat(state)
 
     def connect_server(self):
         self.invalidate()
@@ -149,6 +152,7 @@ class Window(QWidget):
         self.input.clear()
         self.chat.appendPlainText("\nYou: " + message + "\n\nAssistant: ")
         self.pending = {"role": "user", "content": message}
+        tools = self.mcp_panel.selected_tools()
         self.busy(True)
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
@@ -156,13 +160,40 @@ class Window(QWidget):
             CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred}, indent=2), encoding="utf-8")
         except OSError as exc:
             self.status.setText("Config error: " + str(exc))
-        self.worker = Worker(self.connected_url, {"model": self.preferred,
-            "messages": self.history + [self.pending], "stream": True})
+        if tools:
+            self.worker = ToolWorker(self.connected_url, self.preferred,
+                                     self.history + [self.pending], tools,
+                                     self.mcp_panel.worker)
+            self.worker.approval.connect(self.approve_tool)
+            self.worker.request_log.connect(self.log_tool_request)
+            self.worker.result.connect(self.complete_tool_turn)
+        else:
+            self.worker = Worker(self.connected_url, {"model": self.preferred,
+                "messages": self.history + [self.pending], "stream": True})
+            self.worker.result.connect(self.complete)
         self.worker.chunk.connect(self.append_chunk)
-        self.worker.result.connect(self.complete)
         self.worker.failed.connect(self.error)
         self.worker.finished.connect(lambda: self.busy(False))
         self.worker.start()
+
+    def approve_tool(self, request):
+        name = request["name"]
+        arguments = request["arguments"]
+        answer = QMessageBox.question(
+            self, "Approve model tool call",
+            f"Execute {name}?\n\n{json.dumps(arguments, indent=2, ensure_ascii=False)}",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.No,
+        )
+        request["future"].set_result(answer == QMessageBox.StandardButton.Yes)
+
+    def log_tool_request(self, request):
+        self.mcp_panel.log_json("MODEL REQUEST", request)
+
+    def complete_tool_turn(self, messages):
+        self.history = messages
+        if not self.status.text().startswith("Error:"):
+            self.status.setText("Connected")
 
     def append_chunk(self, text):
         from PySide6.QtGui import QTextCursor

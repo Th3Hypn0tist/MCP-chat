@@ -97,7 +97,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.7.0")
+        self.setWindowTitle("MCP-chat | 0.7.1")
         self.resize(1400, 800)
         self.worker = None
         self.chat_busy = False
@@ -254,6 +254,17 @@ class Window(QWidget):
         role = self.roles[self.role.currentIndex()]
         messages = [{"role": "system", "content": role["system_prompt"]}, self.pending]
         tools = self.mcp_panel.selected_tools()
+        # Role restrictions apply before schemas are exposed to the model.
+        if "allowed_tools" in role:
+            allowed = set(role["allowed_tools"])
+            descriptions = role.get("tool_descriptions", {})
+            tools = [{**t, "description": descriptions.get(t["name"], t.get("description", ""))}
+                     for t in tools if t["name"] in allowed]
+        if self.mcp_panel.target.currentIndex() > 0:
+            missing = set(role.get("required_tools", [])) - {t["name"] for t in tools}
+            if missing:
+                self.error("Selected role requires unavailable tools: " + ", ".join(sorted(missing)))
+                return
         refs = self.references.snapshot()
         vision = self.model_vision(self.model.currentText()) if (tools or refs) else False
         self.busy(True)
@@ -271,6 +282,11 @@ class Window(QWidget):
                                      self.mcp_panel.worker, self.context.value(), refs, vision)
             self.stop_button.setEnabled(True)
             self.stop_button.show()
+            self.mcp_panel.log_json("MODEL TURN", {
+                "model": self.preferred, "role": role["id"],
+                "messages": self.worker.messages,
+                "tools": [t["function"]["name"] for t in self.worker.tools],
+                "vision": vision, "num_ctx": self.context.value()})
             self.worker.request_log.connect(self.log_tool_request)
             self.worker.local_response.connect(self.mcp_panel.on_local_response)
             self.worker.result.connect(self.complete_tool_turn)

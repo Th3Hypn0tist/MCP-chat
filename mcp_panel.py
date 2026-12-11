@@ -12,7 +12,7 @@ from mcp.client.stdio import stdio_client
 from PySide6.QtCore import QThread, Signal, Qt
 from PySide6.QtWidgets import (
     QWidget, QVBoxLayout, QHBoxLayout, QLabel, QLineEdit, QPushButton,
-    QComboBox, QPlainTextEdit, QMessageBox, QSplitter, QListWidget, QListWidgetItem,
+    QComboBox, QPlainTextEdit, QMessageBox, QSplitter, QListWidget, QListWidgetItem, QDialog,
 )
 
 LOG = Path(__file__).with_name("mcp-server.log")
@@ -110,25 +110,46 @@ class MCPPanel(QWidget):
         self.chat_locked = False
         self.state = 'offline'
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("MCP | Manual tool explorer"))
+        header = QHBoxLayout()
+        header.addWidget(QLabel("MCP tools"), 1)
+        self.settings_button = QPushButton("Advanced")
+        header.addWidget(self.settings_button)
+        layout.addLayout(header)
+
+        self.status = QLabel("MCP disconnected")
+        self.status.setWordWrap(True)
+        layout.addWidget(self.status)
+        self.connect_button = QPushButton("Connect MCP")
+        self.disconnect_button = QPushButton("Disconnect")
         row = QHBoxLayout()
+        row.addWidget(self.connect_button)
+        row.addWidget(self.disconnect_button)
+        layout.addLayout(row)
+
+        self.enabled_tools = QListWidget()
+        self.enabled_tools.setToolTip("Check only the tools the model may use.")
+        layout.addWidget(self.enabled_tools, 1)
+        self.selection_status = QLabel("0 tools enabled for model")
+        layout.addWidget(self.selection_status)
+        self.enabled_tools.itemChanged.connect(self.update_selection_status)
+
+        self.advanced = QDialog(self)
+        self.advanced.setWindowTitle("MCP settings and diagnostics")
+        self.advanced.resize(960, 680)
+        details = QVBoxLayout(self.advanced)
+        config = QHBoxLayout()
         self.command = QLineEdit("uvx")
         self.command.setPlaceholderText("Executable")
         self.args = QLineEdit('["mcp-for-blender"]')
         self.args.setPlaceholderText("Arguments as JSON array")
-        self.connect_button = QPushButton("Connect MCP")
-        self.disconnect_button = QPushButton("Disconnect")
-        for w in (self.command, self.args, self.connect_button, self.disconnect_button):
-            row.addWidget(w)
-        layout.addLayout(row)
-        self.status = QLabel("MCP disconnected")
-        layout.addWidget(self.status)
+        config.addWidget(QLabel("Executable"))
+        config.addWidget(self.command, 1)
+        config.addWidget(QLabel("Arguments"))
+        config.addWidget(self.args, 2)
+        details.addLayout(config)
+        details.addWidget(QLabel("Manual tool explorer"))
         self.selector = QComboBox()
-        layout.addWidget(self.selector)
-        layout.addWidget(QLabel('Tools exposed to model (opt-in)'))
-        self.enabled_tools = QListWidget()
-        self.enabled_tools.setMaximumHeight(120)
-        layout.addWidget(self.enabled_tools)
+        details.addWidget(self.selector)
         split = QSplitter()
         self.schema = QPlainTextEdit()
         self.schema.setReadOnly(True)
@@ -136,18 +157,27 @@ class MCPPanel(QWidget):
         self.arguments.setPlaceholderText("Tool arguments as JSON object")
         split.addWidget(self.schema)
         split.addWidget(self.arguments)
-        layout.addWidget(split)
+        details.addWidget(split, 1)
         self.execute = QPushButton("Run selected tool")
-        layout.addWidget(self.execute)
+        details.addWidget(self.execute)
         self.log = QPlainTextEdit()
         self.log.setReadOnly(True)
         self.log.setPlaceholderText("MCP requests and responses")
-        layout.addWidget(self.log, 2)
+        details.addWidget(self.log, 2)
+        close = QPushButton("Close")
+        close.clicked.connect(self.advanced.hide)
+        details.addWidget(close)
+        self.settings_button.clicked.connect(self.advanced.show)
         self.connect_button.clicked.connect(self.connect_mcp)
         self.disconnect_button.clicked.connect(self.disconnect_mcp)
         self.selector.currentTextChanged.connect(self.select_tool)
         self.execute.clicked.connect(self.call_tool)
         self.set_state("offline")
+
+    def update_selection_status(self, *_):
+        count = sum(self.enabled_tools.item(i).checkState() == Qt.CheckState.Checked
+                    for i in range(self.enabled_tools.count()))
+        self.selection_status.setText(f"{count} tools enabled for model")
 
     def log_json(self, label, value):
         self.log.appendPlainText(label + "\n" + json.dumps(value, indent=2, ensure_ascii=False))
@@ -179,6 +209,7 @@ class MCPPanel(QWidget):
         self.tools = {}
         self.selector.clear()
         self.enabled_tools.clear()
+        self.update_selection_status()
         self.schema.clear()
         self.set_state("busy")
         self.status.setText("Starting MCP server...")
@@ -199,6 +230,7 @@ class MCPPanel(QWidget):
             item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
             item.setCheckState(Qt.CheckState.Unchecked)
             self.enabled_tools.addItem(item)
+        self.update_selection_status()
         self.select_tool(self.selector.currentText())
         self.log_json("INITIALIZE / TOOLS LIST", data)
         self.status.setText(f"MCP connected | {len(self.tools)} tools")
@@ -260,6 +292,8 @@ class MCPPanel(QWidget):
         self.calling = False
         self.tools = {}
         self.selector.clear()
+        self.enabled_tools.clear()
+        self.update_selection_status()
         self.schema.clear()
         self.set_state("offline")
         self.log.appendPlainText("MCP session closed. Server stderr: " + str(LOG))

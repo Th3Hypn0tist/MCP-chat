@@ -55,10 +55,11 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.3.1")
+        self.setWindowTitle("MCP-chat | 0.4.0")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
+        self.chat_busy = False
         self.connected_url = None
         try:
             config = json.loads(CONFIG.read_text(encoding="utf-8"))
@@ -88,12 +89,13 @@ class Window(QWidget):
         layout.addLayout(model_row)
         layout.addWidget(self.status)
         self.mcp_panel = MCPPanel()
+        self.mcp_panel.availability_changed.connect(self.refresh_send)
         split = QSplitter()
         split.addWidget(self.chat)
         split.addWidget(self.mcp_panel)
         split.setStretchFactor(0, 3)
         split.setStretchFactor(1, 1)
-        split.setSizes([1030, 340])
+        split.setSizes([1100, 270])
         layout.addWidget(split, 1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.input)
@@ -115,10 +117,15 @@ class Window(QWidget):
         self.history.clear()
         self.chat.clear()
 
+    def refresh_send(self):
+        self.send.setEnabled(not self.chat_busy and bool(self.connected_url)
+                             and bool(self.model.currentText()) and self.mcp_panel.target_available())
+
     def busy(self, state):
+        self.chat_busy = state
         for widget in (self.url, self.connect_button, self.model, self.clear):
             widget.setEnabled(not state)
-        self.send.setEnabled(not state and bool(self.connected_url) and bool(self.model.currentText()))
+        self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
 
     def connect_server(self):

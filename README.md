@@ -1,24 +1,27 @@
-# MPC-chat
+# MCP-chat
 
-Standalone Python desktop client for a LAN-hosted Ollama instance and MCP tools. Revit is the first planned MCP target; the chat client is application-independent.
+Standalone Python/PySide6 desktop client for LAN Ollama and local STDIO MCP servers. No web backend or database.
 
-## Version 0.1.0 — Ollama chat
+## Version 0.2.0
 
-Requires Python 3.11+ on Windows and a reachable Ollama server. No local Ollama installation, web backend, or database is required.
+- Ollama model discovery and streaming chat.
+- Configurable MCP executable and JSON argument array.
+- Persistent MCP session with tool discovery, schema inspection, manual JSON arguments and explicit approval for each call.
+- Request/result JSON, elapsed time and server stderr log.
+- Blender is the first test target. Revit remains a planned target.
+- Chat and manual MCP tools are independent. Model-driven tool calling is not implemented yet.
 
-1. Run `install.bat` once.
-2. Run `start.bat`.
-3. Enter the Ollama server URL, e.g. `http://192.168.0.18:11434`, then click Connect.
-4. Select an installed model and send a message.
+## Windows
 
-The client uses Ollama's native `/api/tags` and streaming `/api/chat` endpoints. Configuration is stored locally in `config.json` (ignored by Git). Conversation history is held in memory; changing server or model starts a new conversation.
+Requires Python 3.11+, uv/uvx, a reachable Ollama server and (for Blender) the Blender MCP add-on running locally.
 
-## Next step
+Run `install.bat` after updating dependencies, then `start.bat`.
+Connect Ollama at the configured address. Connect MCP using executable `uvx` and arguments `["mcp-for-blender"]`. Choose `get_scene_info`, use arguments `{}`, click Run selected tool and approve the call. Inspect the response. Disconnect MCP before closing.
 
-Add an MCP client with tool discovery, explicit per-tool activation, manual calls, call approval, and a request/result monitor. Revit integration is not included in 0.1.0.
+The executable and arguments are editable to support other STDIO MCP servers. Only launch trusted servers. The Blender server may expose arbitrary Python execution; review all calls before approval. Server stderr is written to local `mcp-server.log` (overwritten on reconnect). Telemetry opt-out environment variable DISABLE_TELEMETRY=true is passed to the subprocess; actual server behavior depends on the package.
 
-Use a trusted LAN: Ollama's local HTTP API does not provide authentication by default. Do not expose it directly to the internet.
+Do not expose unauthenticated Ollama or Blender endpoints to the public internet.
 
 ## Validation
 
-Live testing requires the target Windows machine and Ollama server. Revit integration is not yet validated.
+User confirmed Blender 5.3.1 add-on TCP connectivity and MCP server connection to Blender. This desktop MCP client and full protocol round trip require live testing on Windows. The next step is explicit tool selection and Qwen tool calling.

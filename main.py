@@ -6,6 +6,9 @@ from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
     QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel)
 
+from mcp_panel import MCPPanel
+from PySide6.QtWidgets import QSplitter
+
 CONFIG = Path(__file__).with_name("config.json")
 
 class Worker(QThread):
@@ -50,8 +53,8 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MPC-chat | Ollama")
-        self.resize(1000, 700)
+        self.setWindowTitle("MCP-chat | 0.2.0")
+        self.resize(1400, 800)
         self.history = []
         self.worker = None
         self.connected_url = None
@@ -77,7 +80,12 @@ class Window(QWidget):
             top.addWidget(widget)
         layout.addLayout(top)
         layout.addWidget(self.status)
-        layout.addWidget(self.chat)
+        self.mcp_panel = MCPPanel()
+        split = QSplitter()
+        split.addWidget(self.chat)
+        split.addWidget(self.mcp_panel)
+        split.setSizes([650, 650])
+        layout.addWidget(split, 1)
         bottom = QHBoxLayout()
         bottom.addWidget(self.input)
         bottom.addWidget(self.send)
@@ -165,6 +173,8 @@ class Window(QWidget):
     def closeEvent(self, event):
         if self.worker and self.worker.isRunning():
             self.status.setText("Request running; close after it completes.")
+            event.ignore()
+        elif not self.mcp_panel.can_close():
             event.ignore()
         else:
             event.accept()

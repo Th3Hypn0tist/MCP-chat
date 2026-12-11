@@ -128,7 +128,7 @@ class Window(QWidget):
 
     def connected(self, data):
         self.model.clear()
-        self.model.addItems([m["name"] for m in data.get("models", [])])
+        self.model.addItems(sorted((m["name"] for m in data.get("models", [])), key=str.casefold))
         index = self.model.findText(self.preferred)
         if index >= 0:
             self.model.setCurrentIndex(index)

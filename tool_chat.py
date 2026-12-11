@@ -12,6 +12,52 @@ from PySide6.QtCore import QThread, Signal
 
 REF_LIST = 'list_reference_images'
 REF_READ = 'read_reference_image'
+
+# World-space inspection directions: camera local +Z points toward the viewer.
+# The viewport center and distance are left untouched.
+REFINE_VIEWS = (
+    ("Front 3/4", (1, -2, 1), "PERSP"),
+    ("Front (-Y)", (0, -1, 0), "ORTHO"),
+    ("Right (+X)", (1, 0, 0), "ORTHO"),
+    ("Rear (+Y)", (0, 1, 0), "ORTHO"),
+    ("Left (-X)", (-1, 0, 0), "ORTHO"),
+    ("Top (+Z)", (0, 0, 1), "ORTHO"),
+    ("Rear 3/4", (-1, 2, 1), "PERSP"),
+)
+
+
+def viewport_code(direction, projection):
+    """Build a deterministic native Blender view-only operation."""
+    return (
+        "import bpy\n"
+        "from mathutils import Vector\n"
+        f"rotation = Vector({direction!r}).to_track_quat('Z', 'Y')\n"
+        "windows = list(bpy.context.window_manager.windows)\n"
+        "active = bpy.context.window\n"
+        "if active in windows:\n"
+        "    windows.remove(active)\n"
+        "    windows.insert(0, active)\n"
+        "changed = 0\n"
+        "for window in windows:\n"
+        "    if window.screen is None:\n"
+        "        continue\n"
+        "    for area in window.screen.areas:\n"
+        "        if area.type != 'VIEW_3D':\n"
+        "            continue\n"
+        "        region = area.spaces.active.region_3d\n"
+        "        if region is None:\n"
+        "            continue\n"
+        f"        region.view_perspective = {projection!r}\n"
+        "        region.view_rotation = rotation\n"
+        "        area.tag_redraw()\n"
+        "        changed += 1\n"
+        "    if changed:\n"
+        "        break\n"
+        "if not changed:\n"
+        "    raise RuntimeError('No VIEW_3D viewport available')\n"
+        "print('MCP viewport changed:', changed)\n"
+    )
+
 REFERENCE_TOOLS = [
     {'name': REF_LIST, 'description': 'List user-provided reference images available in the local reference panel. Returns image IDs, filenames and aliases. Call before choosing a reference image.',
      'inputSchema': {'type': 'object', 'properties': {}}},
@@ -48,6 +94,7 @@ class ToolWorker(QThread):
     request_log = Signal(object)
     local_response = Signal(object)
     refine_round = Signal(int)
+    refine_view = Signal(str)
 
     def __init__(self, url, model, history, tools, mcp_worker, num_ctx=16384,
                  references=None, vision=False, timeout_seconds=1800, refine=False):
@@ -81,7 +128,7 @@ class ToolWorker(QThread):
             if not self.vision or not self.references or not {"look", "execute_blender_code"} <= self.allowed:
                 raise ValueError("Refine loop requires vision, references, look and execute_blender_code")
             instruction = (
-                "Continuous visual refinement is enabled. Each round starts with a fresh viewport "
+                "Continuous visual refinement is enabled. The client automatically rotates the actual Blender viewport through fixed world-space inspection angles at the start of every round. Each round starts with a fresh viewport "
                 "image and, after the first round, the reference images already selected in earlier "
                 "rounds. In the first round, read the relevant reference images using the reference "
                 "tools before editing. Compare the current scene with the references, choose a "
@@ -193,8 +240,21 @@ class ToolWorker(QThread):
             return False
         self.round_number += 1
         self.refine_round.emit(self.round_number)
-        # Capture independently of model tool choices. Never reuse stale viewport pixels.
+        # Rotate and capture independently of model tool choices.
+        label, direction, projection = REFINE_VIEWS[(self.round_number - 1) % len(REFINE_VIEWS)]
+        self.refine_view.emit(label)
         try:
+            schema = next(t["function"]["parameters"] for t in self.tools
+                          if t["function"]["name"] == "execute_blender_code")
+            if "code" not in schema.get("properties", {}):
+                raise RuntimeError("Refine loop stopped: execute_blender_code has no code argument")
+            rotated = self.call_remote("execute_blender_code", {
+                "code": viewport_code(direction, projection)})
+            if rotated.get("isError"):
+                raise RuntimeError("Refine loop stopped: viewport rotation failed: " + tool_content(rotated))
+            # Let the visible UI redraw before requesting the next image.
+            if self.stop_requested.wait(0.15):
+                return False
             result = self.call_remote("look", {})
         except InterruptedError:
             return False
@@ -211,7 +271,7 @@ class ToolWorker(QThread):
                   for entry in ref_images]
         note = (
             f"\n\nRefinement round {self.round_number}. "
-            f"The first {len(images)} attached image(s) show the current Blender viewport."
+            f"The first {len(images)} attached image(s) show the current Blender viewport from {label} (world axes)."
         )
         if labels:
             note += " The following reference images, in order, are: " + ", ".join(labels) + "."

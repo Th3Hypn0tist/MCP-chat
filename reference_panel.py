@@ -104,6 +104,7 @@ class ReferencePanel(QWidget):
         self.paste.clicked.connect(self.paste_image)
         self.remove.clicked.connect(self.remove_selected)
         self.list.itemDoubleClicked.connect(self.preview)
+        self.list.itemChanged.connect(self.update_checked)
         try:
             preferred = read_json(PREFERENCES).get("directory", str(DEFAULT_DIRECTORY))
             directory = Path(preferred).expanduser()
@@ -149,7 +150,7 @@ class ReferencePanel(QWidget):
             alias = record.get("alias", "")
             if not isinstance(alias, str):
                 alias = ""
-            record.update(id=ref, alias=alias)
+            record.update(id=ref, alias=alias, enabled=bool(record.get("enabled", True)))
             entries[ref] = self.make_entry(image, path.name, ref, alias)
         write_json(directory / MANIFEST, {"files": files})
         write_json(PREFERENCES, {"directory": str(directory)})
@@ -164,7 +165,9 @@ class ReferencePanel(QWidget):
         self.update_status()
 
     def update_status(self):
-        self.status.setText(f"{len(self.entries)} reference image(s)")
+        enabled = sum(bool(self.metadata[e["name"]].get("enabled", True))
+                      for e in self.entries.values())
+        self.status.setText(f"{enabled}/{len(self.entries)} reference images active")
         self.status.setToolTip(str(self.directory or ""))
 
     def save_metadata(self):
@@ -246,6 +249,9 @@ class ReferencePanel(QWidget):
         item = QListWidgetItem(QIcon(thumbnail), text)
         item.setToolTip(text)
         item.setData(Qt.ItemDataRole.UserRole, entry["id"])
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
+        item.setCheckState(Qt.CheckState.Checked if self.metadata[entry["name"]].get("enabled", True)
+                           else Qt.CheckState.Unchecked)
         self.list.addItem(item)
         return item
 
@@ -259,7 +265,7 @@ class ReferencePanel(QWidget):
             ref = f"IMG{self.sequence}"
         entry = self.make_entry(image, path.name, ref, record.get("alias", ""))
         old = self.metadata.get(path.name)
-        self.metadata[path.name] = {"id": ref, "alias": entry["alias"]}
+        self.metadata[path.name] = {"id": ref, "alias": entry["alias"], "enabled": True}
         try:
             self.save_metadata()
         except OSError:
@@ -270,6 +276,29 @@ class ReferencePanel(QWidget):
             raise
         self.entries[ref] = entry
         self.list.setCurrentItem(self.add_item(entry))
+        self.update_status()
+
+    def update_checked(self, item):
+        entry = self.entries.get(item.data(Qt.ItemDataRole.UserRole))
+        if entry is None:
+            return
+        record = self.metadata[entry["name"]]
+        old = bool(record.get("enabled", True))
+        enabled = item.checkState() == Qt.CheckState.Checked
+        if enabled == old:
+            return
+        record["enabled"] = enabled
+        try:
+            self.save_metadata()
+        except OSError as exc:
+            record["enabled"] = old
+            blocked = self.list.blockSignals(True)
+            try:
+                item.setCheckState(Qt.CheckState.Checked if old else Qt.CheckState.Unchecked)
+            finally:
+                self.list.blockSignals(blocked)
+            self.status.setText(str(exc))
+            return
         self.update_status()
 
     def select_alias(self, current, previous=None):
@@ -355,4 +384,5 @@ class ReferencePanel(QWidget):
         event.acceptProposedAction()
 
     def snapshot(self):
-        return {key: dict(value) for key, value in self.entries.items()}
+        return {key: dict(value) for key, value in self.entries.items()
+                if self.metadata[value["name"]].get("enabled", True)}

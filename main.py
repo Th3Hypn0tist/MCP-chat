@@ -6,7 +6,7 @@ from urllib.error import HTTPError
 from http_errors import describe_http_error
 from PySide6.QtCore import QThread, Signal
 from PySide6.QtWidgets import (QApplication, QWidget, QVBoxLayout, QHBoxLayout,
-    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel)
+    QLineEdit, QPushButton, QComboBox, QPlainTextEdit, QLabel, QSpinBox)
 
 from mcp_panel import MCPPanel
 from tool_chat import ToolWorker
@@ -59,7 +59,7 @@ class Worker(QThread):
 class Window(QWidget):
     def __init__(self):
         super().__init__()
-        self.setWindowTitle("MCP-chat | 0.4.2")
+        self.setWindowTitle("MCP-chat | 0.4.3")
         self.resize(1400, 800)
         self.history = []
         self.worker = None
@@ -73,6 +73,11 @@ class Window(QWidget):
         self.url = QLineEdit(config.get("url", "http://192.168.0.18:11434"))
         self.connect_button = QPushButton("Connect")
         self.model = QComboBox()
+        self.context = QSpinBox()
+        self.context.setRange(2048, 262144)
+        self.context.setSingleStep(2048)
+        self.context.setValue(int(config.get("num_ctx", 16384)))
+        self.context.setToolTip("Ollama context length in tokens; larger values require more memory.")
         self.status = QLabel("Disconnected")
         self.chat = QPlainTextEdit()
         self.chat.setReadOnly(True)
@@ -92,6 +97,8 @@ class Window(QWidget):
         model_row = QHBoxLayout()
         model_row.addWidget(QLabel("Model"))
         model_row.addWidget(self.model, 1)
+        model_row.addWidget(QLabel("Context"))
+        model_row.addWidget(self.context)
         layout.addLayout(model_row)
         layout.addWidget(self.status)
         self.mcp_panel = MCPPanel()
@@ -133,7 +140,7 @@ class Window(QWidget):
         self.chat_busy = state
         if not state:
             self.stop_button.hide()
-        for widget in (self.url, self.connect_button, self.model, self.clear):
+        for widget in (self.url, self.connect_button, self.model, self.clear, self.context):
             widget.setEnabled(not state)
         self.refresh_send()
         self.mcp_panel.lock_for_chat(state)
@@ -176,13 +183,13 @@ class Window(QWidget):
         self.status.setText("Generating...")
         self.preferred = self.model.currentText()
         try:
-            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred}, indent=2), encoding="utf-8")
+            CONFIG.write_text(json.dumps({"url": self.connected_url, "model": self.preferred, "num_ctx": self.context.value()}, indent=2), encoding="utf-8")
         except OSError as exc:
             self.status.setText("Config error: " + str(exc))
         if tools:
             self.worker = ToolWorker(self.connected_url, self.preferred,
                                      self.history + [self.pending], tools,
-                                     self.mcp_panel.worker)
+                                     self.mcp_panel.worker, self.context.value())
             self.stop_button.setEnabled(True)
             self.stop_button.show()
             self.worker.approval.connect(self.approve_tool)
@@ -190,7 +197,8 @@ class Window(QWidget):
             self.worker.result.connect(self.complete_tool_turn)
         else:
             self.worker = Worker(self.connected_url, {"model": self.preferred,
-                "messages": self.history + [self.pending], "stream": True})
+                "messages": self.history + [self.pending], "stream": True,
+                "options": {"num_ctx": self.context.value()}})
             self.worker.result.connect(self.complete)
         self.worker.chunk.connect(self.append_chunk)
         self.worker.failed.connect(self.error)

@@ -2,3 +2,6 @@
 __pycache__/
 config.json
 mcp-server.log
+reference_config.json
+references/
+.mcp-references.json
